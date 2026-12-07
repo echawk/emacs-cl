@@ -117,6 +117,14 @@
 	(fset accessor (lambda (object)
 			 (clos-call "SLOT-VALUE" object slot-name)))))))
 
+;;; Without *PRINT-ESCAPE*, a simple condition prints as its report.
+(EVAL '(DEFMETHOD PRINT-OBJECT ((CONDITION SIMPLE-CONDITION) STREAM)
+	(IF *PRINT-ESCAPE*
+	    (CALL-NEXT-METHOD)
+	    (APPLY (FUNCTION FORMAT) STREAM
+		   (SIMPLE-CONDITION-FORMAT-CONTROL CONDITION)
+		   (SIMPLE-CONDITION-FORMAT-ARGUMENTS CONDITION)))))
+
 ;;;; Structures.  Mirror each structure type as a class, so methods can be
 ;;;; specialized on it and CLASS-OF works on structure instances.  The
 ;;;; structures defined so far were recorded in *initial-classes* by the

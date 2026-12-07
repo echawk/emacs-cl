@@ -916,6 +916,8 @@
      (unless (eq (cadr option) 'standard)
        (error "Method combination ~S is not supported." (cadr option)))
      nil)
+    ;; emacs-cl: declarations are accepted and ignored.
+    (declare nil)
     (t (list `',(car option) `',(cadr option)))))
 
 ;; emacs-cl: accept method combination definitions so code that defines
