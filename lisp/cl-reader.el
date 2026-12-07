@@ -309,7 +309,7 @@
 	 (*PRINT-READABLY*		T)
 	 (*PRINT-RIGHT-MARGIN*		nil)
 	 (*READ-BASE*			10)
-	 (*READ-DEFAULT-FLOAT-FORMAT*	'SINGLE-FLOAT)
+	 (*READ-DEFAULT-FLOAT-FORMAT*	(QUOTE SINGLE-FLOAT))
 	 (*READ-EVAL*			T)
 	 (*READ-SUPPRESS*		nil)
 	 (*READTABLE*			*standard-readtable*))
@@ -820,6 +820,14 @@
       (2 (ERROR "Too many colons in token."))))
   (when (null token)
     (ERROR "Token terminated by colon."))
+  ;; Ordinary Common Lisp tokens are upcased.  For an unescaped
+  ;; qualified EL name, prefer the conventional lowercase Emacs spelling
+  ;; when that name exists in the host obarray.
+  (when (and (not escape) (> colons 0)
+             (eq (FIND-PACKAGE package) *emacs-lisp-package*))
+    (let ((lower (downcase token)))
+      (when (or (intern-soft lower) (equal lower "nil"))
+        (setq token lower))))
   (MULTIPLE-VALUE-BIND (sym status) (FIND-SYMBOL token package)
     (cl:values
       (cond

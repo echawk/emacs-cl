@@ -189,7 +189,9 @@
 	      (let ((i -1))
 		(mapcar (lambda (var)
 			  (setq i (1+ i))
-			  `((eql ,temp ,i) (setq ,var ,val)))
+			  `((eql ,temp ,i)
+                            (when (eq ,var ',unbound)
+                              (setq ,var ,val))))
 			vars)))
 	     (body
 	      `((while ,rest-sym

@@ -25,15 +25,24 @@
 (defun mklogpathname (host device directory name type version)
   (vector 'LOGICAL-PATHNAME host device directory name type version))
 
-(cl:defun MAKE-PATHNAME (&KEY HOST DEVICE DIRECTORY NAME
-			      TYPE VERSION DEFAULTS CASE)
-  (unless DEFAULTS
-    (setq DEFAULTS (mkpathname (PATHNAME-HOST *DEFAULT-PATHNAME-DEFAULTS*)
-			       nil nil nil nil nil)))
-  (when (eq DIRECTORY (kw WILD))
-    (setq DIRECTORY `(,(kw ABSOLUTE) ,(kw WILD-INFERIORS))))
-  (MERGE-PATHNAMES (mkpathname HOST DEVICE DIRECTORY NAME TYPE VERSION)
-		   DEFAULTS nil))
+(cl:defun MAKE-PATHNAME (&KEY (HOST not-found) (DEVICE not-found)
+                              (DIRECTORY not-found) (NAME not-found)
+                              (TYPE not-found) (VERSION not-found) DEFAULTS CASE)
+  (let ((default (if DEFAULTS
+                     (PATHNAME DEFAULTS)
+                   (mkpathname (PATHNAME-HOST *DEFAULT-PATHNAME-DEFAULTS*)
+                               nil nil nil nil nil))))
+    (setq DIRECTORY
+          (cond ((eq DIRECTORY not-found) (PATHNAME-DIRECTORY default))
+                ((eq DIRECTORY (kw WILD)) (list (kw ABSOLUTE) (kw WILD-INFERIORS)))
+                ((STRINGP DIRECTORY) (list (kw ABSOLUTE) DIRECTORY))
+                (t DIRECTORY)))
+    (mkpathname (if (eq HOST not-found) (PATHNAME-HOST default) HOST)
+                (if (eq DEVICE not-found) (PATHNAME-DEVICE default) DEVICE)
+                DIRECTORY
+                (if (eq NAME not-found) (PATHNAME-NAME default) NAME)
+                (if (eq TYPE not-found) (PATHNAME-TYPE default) TYPE)
+                (if (eq VERSION not-found) (PATHNAME-VERSION default) VERSION))))
 
 (defun PATHNAMEP (object)
   (and (vectorp object)

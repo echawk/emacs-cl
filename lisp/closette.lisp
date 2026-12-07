@@ -494,13 +494,15 @@
 
 (let ((class-table (make-hash-table :test #'eq)))
 
-  (defun find-class (symbol &optional (errorp t))
+  (defun find-class (symbol &optional (errorp t) environment)
+    (declare (ignore environment))
     (let ((class (gethash symbol class-table nil)))
       (if (and (null class) errorp)
           (error "No class named ~S." symbol)
           class)))
 
-  (defun (setf find-class) (new-value symbol)
+  (defun (setf find-class) (new-value symbol &optional errorp environment)
+    (declare (ignore errorp environment))
     (setf (gethash symbol class-table) new-value))
 
   (defun forget-all-classes ()
@@ -990,8 +992,9 @@
 ;;; However, it cannot be called until standard-generic-function exists.
 
 (defun make-instance-standard-generic-function
-       (generic-function-class &key name lambda-list method-class)
-;   (declare (ignore generic-function-class))
+       (generic-function-class &key name lambda-list method-class documentation)
+  ;; Closette does not store documentation on generic function metaobjects.
+  (declare (ignore generic-function-class documentation))
   (let ((gf (std-allocate-instance the-class-standard-gf)))
     (setf (generic-function-name gf) name)
     (setf (generic-function-lambda-list gf) lambda-list)

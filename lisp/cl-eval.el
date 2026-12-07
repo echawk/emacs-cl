@@ -101,41 +101,39 @@
 (defun cl-special-variable-p (var env)
   (not (lexical-variable-p var env)))
 
-;;; TODO: let* bindings shouldn't be evaluated in an environment where
-;;; succeeding bindings exist.
-(defun eval-let (bindings forms env old-env)
-  (MULTIPLE-VALUE-BIND (body decls) (parse-body forms)
-    (let* ((vars (mapcar #'first-or-identity bindings))
-	   (new-env (augment-environment env :variable vars :declare decls))
-	   (oldvals nil))
-      (dolist (binding bindings)
-	(multiple-value-bind (var val) (if (symbolp binding)
-					   (values binding nil)
-					   (values (first binding)
-						   (eval-with-env
-						    (second binding)
-						    (or old-env new-env))))
-	  (if (lexical-variable-p var new-env)
-	      (set-lexical-value var new-env val)
-	      (progn
-		(push (if (boundp var) (symbol-value var) unbound) oldvals)
-		(setf (symbol-value var) val)))))
-      (unwind-protect
-	   (eval-body body new-env)
-	(setq oldvals (nreverse oldvals))
-	(dolist (binding bindings)
-	  (let ((var (if (symbolp binding) binding (first binding))))
-	    (unless (lexical-variable-p var new-env)
-	      (let ((val (pop oldvals)))
-		(if (eq val unbound)
-		    (makunbound var)
-		    (setf (symbol-value var) val))))))))))
+(defun eval-let-bindings (bindings forms env declarations sequential)
+  (let* ((current (if sequential (list (car bindings)) bindings))
+         (vars nil)
+         (specials nil)
+         (values nil)
+         (new-env (augment-environment env
+                    :variable (mapcar #'first-or-identity current)
+                    :declare declarations)))
+    (dolist (binding current)
+      (let* ((var (first-or-identity binding))
+             (value (when (consp binding)
+                      (eval-with-env (second binding) env))))
+        (if (lexical-variable-p var new-env)
+            (push (cons var value) vars)
+          (push var specials)
+          (push value values))))
+    (dolist (pair vars)
+      (set-lexical-value (car pair) new-env (cdr pair)))
+    (cl-flet ((eval-scope ()
+                (if (and sequential (cdr bindings))
+                    (eval-let-bindings (cdr bindings) forms new-env declarations t)
+                  (eval-body forms new-env))))
+      (if specials
+          (cl-progv specials values (eval-scope))
+        (eval-scope)))))
 
 (define-special-operator LET (bindings &rest forms) env
-  (eval-let bindings forms env env))
+  (MULTIPLE-VALUE-BIND (body declarations) (parse-body forms)
+    (eval-let-bindings bindings body env declarations nil)))
 
 (define-special-operator LET* (bindings &rest forms) env
-  (eval-let bindings forms env nil))
+  (MULTIPLE-VALUE-BIND (body declarations) (parse-body forms)
+    (eval-let-bindings bindings body env declarations (consp bindings))))
 
 (define-special-operator LOAD-TIME-VALUE (form &optional read-only-p) env
   (cl:values (eval-with-env form nil)))
@@ -518,49 +516,62 @@
   (set-lexical-function name env fn))
 
 (defun eval-lambda-expr (lambda-expr args old-env)
-  (MULTIPLE-VALUE-BIND (body decls doc) (parse-body (cddr lambda-expr) t)
+  (MULTIPLE-VALUE-BIND (body declarations) (parse-body (cddr lambda-expr) t)
     (let* ((lambda-list (second lambda-expr))
-	   (new-env
-	    (augment-environment old-env
-	      :variable (lambda-list-variables lambda-list)
-	      :declare decls))
-	  (other-keys-p nil)
-	  (allow-other-keys-p (memq '&ALLOW-OTHER-KEYS lambda-list)))
-      (do-lambda-list (((key var) default supplied) kind lambda-list)
-	;; TODO: special variables.
-	(case kind
-	  (:required
-	   (unless args
-	     (ERROR "No value for required parameter."))
-	   (set-lexical-value var new-env (pop args)))
-	  (&OPTIONAL
-	   (when supplied
-	     (set-lexical-value supplied new-env args))
-	   (set-lexical-value var new-env
-			      (if args
-				  (pop args)
-				(eval-with-env default env))))
-	  (&REST
-	   (set-lexical-value var new-env (copy-list args))
-	   (unless (memq '&KEY lambda-list)
-	     (setq args nil)))
-	  (&KEY
-	   (let ((arg (memq key args)))
-	     (cond
-	       (arg
-		(set-lexical-value var new-env (second arg))
-		(when supplied (set-lexical-value supplied new-env 'T))
-		(remf args (first arg)))
-	       (t
-		(set-lexical-value var new-env (eval-with-env default env))
-		(when supplied (set-lexical-value supplied new-env nil))))))
-	  (&AUX
-	   (set-lexical-value var new-env
-			      (eval-with-env default new-env)))))
-      (when (and args (not (or allow-other-keys-p
-			       (memq (kw ALLOW-OTHER-KEYS) args))))
-	(ERROR 'PROGRAM-ERROR))
-      (eval-body body new-env))))
+           (param-env old-env)
+           (saved-specials nil)
+           (keyword-p (memq '&KEY lambda-list))
+           (allow-other-keys-p (memq '&ALLOW-OTHER-KEYS lambda-list)))
+      (cl-flet ((bind-param (var value)
+                  (setq param-env
+                        (augment-environment param-env :variable (list var)
+                                             :declare declarations))
+                  (if (lexical-variable-p var param-env)
+                      (set-lexical-value var param-env value)
+                    (push (cons var (if (boundp var) (symbol-value var) unbound))
+                          saved-specials)
+                    (set var value))))
+        (unwind-protect
+            (progn
+              (do-lambda-list (((key var) default supplied) kind lambda-list)
+                (case kind
+                  (:required
+                   (unless args
+                     (ERROR "No value for required parameter."))
+                   (bind-param var (pop args)))
+                  (&OPTIONAL
+                   (let ((present (consp args)))
+                     (bind-param var (if present (pop args)
+                                       (eval-with-env default param-env)))
+                     (when supplied (bind-param supplied (if present T nil)))))
+                  (&REST
+                   (bind-param var (copy-list args))
+                   (unless keyword-p
+                     (setq args nil)))
+                  (&KEY
+                   (let ((arg (plist-member args key)))
+                     (bind-param var (if arg (second arg)
+                                       (eval-with-env default param-env)))
+                     (when supplied (bind-param supplied (if arg T nil)))))
+                  (&AUX
+                   (bind-param var (eval-with-env default param-env)))))
+              (if keyword-p
+                  (let* ((allow (kw ALLOW-OTHER-KEYS))
+                         (known (cons allow (lambda-list-keys lambda-list)))
+                         (allow-unknown (or allow-other-keys-p (plist-get args allow)))
+                         (tail args))
+                    (while tail
+                      (unless (and (consp (cdr tail))
+                                   (symbolp (car tail))
+                                   (or allow-unknown (memq (car tail) known)))
+                        (ERROR 'PROGRAM-ERROR))
+                      (setq tail (cddr tail))))
+                (when args (ERROR 'PROGRAM-ERROR)))
+              (eval-body body (augment-environment param-env :declare declarations)))
+          (dolist (pair saved-specials)
+            (if (eq (cdr pair) unbound)
+                (makunbound (car pair))
+              (set (car pair) (cdr pair)))))))))
 
 (defun eval-forms (forms env)
   (mapcar (lambda (form) (eval-with-env form env))

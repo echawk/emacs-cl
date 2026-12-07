@@ -1,12 +1,14 @@
 CALLING AN EMACS LISP FUNCTION FROM COMMON LISP
 ===============================================
 
-All Emacs Lisp symbols are accessible from the EMACS-LISP package
-nicknamed EL.  Remember that by default, Common Lisp converts symbol
-names to upper case, so use | to prevent that.  For example, to print
-a message in the echo area:
+Emacs Lisp symbols are accessible from the EMACS-LISP package, nicknamed
+EL.  An unescaped EL name resolves to its lowercase Emacs spelling when
+that symbol exists.  Use vertical bars to select an exact spelling or
+to introduce a new lowercase name.
 
-  (el:|message| "Hello Emacs!")
+  (el:message "Hello Emacs!")
+  (el:buffer-name (el:current-buffer))
+  (el:call-interactively 'el:beginning-of-buffer)
 
 
 WRITING AN INTERACTIVE EMACS COMMAND
@@ -18,10 +20,10 @@ Enter these functions at the interactive prompt:
 
   (defun el:|my-fun| (n)
     "Print n!"
-    (declare (interactive "nEnter a number: "))
-    (el:|message| (format nil "~D! is ~D" n (fac n))))
+    (declare (emacs-cl:interactive "nEnter a number: "))
+    (el:message (format nil "~D! is ~D" n (fac n))))
 
-Now, try it with "M-x my-fun".
+Use "M-x my-fun" in Emacs, or call (el:my-fun 5) directly from Common Lisp.
 
 
 CALLING A COMMON LISP FUNCTION FROM EMACS LISP

@@ -60,7 +60,9 @@
 (defun set-fun (name fn)
   (cond
     ((symbolp name)
-     (fset name fn))
+     (fset name (if (eq (SYMBOL-PACKAGE name) *emacs-lisp-package*)
+                    (el-function fn)
+                  fn)))
     ((setf-name-p name)
      (puthash (second name) fn *setf-definitions*))
     (t

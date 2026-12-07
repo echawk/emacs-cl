@@ -172,6 +172,8 @@
 	 (*DEBUGGER-HOOK* nil))
     (when hook
       (FUNCALL hook condition hook))
+    (when noninteractive
+      (error "Unhandled Common Lisp condition: %s" (TYPE-OF condition)))
     (FORMAT T "~&~%Debugger invoked on condition ~A" condition)
     (when (eq (TYPE-OF condition) 'SIMPLE-ERROR)
       (FORMAT T ":~%  ")

@@ -885,6 +885,44 @@
 ;   	    (let ((x (cons t t))) (setf (car x) (setf (cdr x) x)))))
 ;     ("#1=(1 2 3 . #1#)" "#1=(#1# 2 3)" "(1 #1=(3) . #1#)" "#1=(#1# . #1#)")))
 
+(deftest "sequential lexical shadowing"
+  (let ((x 1))
+    (let* ((x (1+ x))
+           (x (1+ x)))
+      x))
+  3)
+
+(deftest "leftmost duplicate keyword argument"
+  (funcall (lambda (&key value) value) :value 1 :value 2)
+  1)
+
+(deftest "explicit pathname components override defaults"
+  (let* ((defaults (make-pathname :directory '(:absolute "tmp")
+                                  :name "base" :type "lisp"))
+         (neutral (make-pathname :defaults defaults :directory nil :name nil :type nil))
+         (relative (make-pathname :defaults defaults :directory '(:relative "sub"))))
+    (list (namestring neutral) (namestring relative)))
+  ("" "sub/base.lisp"))
+
+(defpackage :reexported-nil-test (:use :cl))
+(export (list nil) :reexported-nil-test)
+(deftest "re-exporting inherited nil"
+  (multiple-value-list (find-symbol "NIL" :reexported-nil-test))
+  (nil :external))
+
+(let ((base 40))
+  (defun el:|emcl-test-command| (offset)
+    "Add OFFSET to the captured base."
+    (declare (emacs-cl:interactive (list (+ 1 1))) (optimize speed))
+    (+ base offset)))
+
+(deftest "calling an Emacs command"
+  (list (eq el:nil nil)
+        (eq 'el:call-interactively 'el:|call-interactively|)
+        (el:commandp 'el:emcl-test-command)
+        (el:call-interactively 'el:emcl-test-command))
+  (#t #t #t 42))
+
 (format t "~&~@
   All tests completed.~@
   ~@

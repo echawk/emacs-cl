@@ -48,7 +48,7 @@
       (MULTIPLE-VALUE-BIND (s status) (FIND-SYMBOL (SYMBOL-NAME sym) package)
 	(cond
 	  ((eq status kw:INHERITED)
-	   (IMPORT sym package))
+	   (IMPORT (list sym) package))
 	  ((null status)
 	   (ERROR 'PACKAGE-ERROR (kw PACKAGE) package))))
       (pushnew sym (aref package 7)))))
@@ -94,40 +94,34 @@
 
 (defconst not-found (cons nil nil))
 
-(defvar *find-symbol-searched-packages* nil)
+(defun find-present-symbol (name package)
+  (if (eq package *emacs-lisp-package*)
+      (let ((symbol (intern-soft name)))
+        (if (or symbol (equal name "nil"))
+            (progn
+              (unless (SYMBOL-PACKAGE symbol)
+                (setf (SYMBOL-PACKAGE symbol) package))
+              (cl:values symbol kw:EXTERNAL))
+          (cl:values nil nil)))
+    (let ((symbol (gethash name (package-table package) not-found)))
+      (if (eq symbol not-found)
+          (cl:values nil nil)
+        (cl:values symbol (if (memq symbol (package-exported package))
+                              kw:EXTERNAL
+                            kw:INTERNAL))))))
 
 (defun* FIND-SYMBOL (string &optional (package-designator *PACKAGE*))
   (let ((package (FIND-PACKAGE package-designator)))
-    (when (memq package *find-symbol-searched-packages*)
-      (return-from FIND-SYMBOL (cl:values nil nil)))
-    (cond
-      ((null package)
-       (ERROR "Package ~S not found" package-designator))
-      ;; Special EMACS-LISP magic: EMACS-LISP doesn't have a separate
-      ;; table, use intern-soft to find symbols instead.
-      ((eq package *emacs-lisp-package*)
-       (let ((symbol (intern-soft string)))
-	 (if symbol
-	     (progn
-	       (unless (SYMBOL-PACKAGE symbol)
-		 (setf (SYMBOL-PACKAGE symbol) *emacs-lisp-package*))
-	       (cl:values symbol kw:EXTERNAL))
-	     (cl:values nil nil))))
-      (t
-       (let* ((table (package-table package))
-	      (symbol (gethash string table not-found)))
-	 (if (not (eq symbol not-found))
-	     (cl:values symbol
-			(if (memq symbol (package-exported package))
-			    kw:EXTERNAL
-			    kw:INTERNAL))
-	     (let ((*find-symbol-searched-packages*
-		    (cons package *find-symbol-searched-packages*)))
-	       (dolist (p (PACKAGE-USE-LIST package) (cl:values nil nil))
-		 (MULTIPLE-VALUE-BIND (symbol found) (FIND-SYMBOL string p)
-		   (when (eq found kw:EXTERNAL)
-		     (return-from FIND-SYMBOL
-		       (cl:values symbol kw:INHERITED))))))))))))
+    (unless package
+      (ERROR "Package ~S not found" package-designator))
+    (MULTIPLE-VALUE-BIND (symbol status) (find-present-symbol string package)
+      (when status
+        (return-from FIND-SYMBOL (cl:values symbol status))))
+    ;; Only symbols exported by a directly used package are inherited.
+    (dolist (used (PACKAGE-USE-LIST package) (cl:values nil nil))
+      (MULTIPLE-VALUE-BIND (symbol status) (find-present-symbol string used)
+        (when (eq status kw:EXTERNAL)
+          (return-from FIND-SYMBOL (cl:values symbol kw:INHERITED)))))))
 
 (defun FIND-ALL-SYMBOLS (name)
   (let ((string (STRING name))
