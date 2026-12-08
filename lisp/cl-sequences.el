@@ -161,40 +161,29 @@
 	    (APPLY fn (mapcar (lambda (seq) (ELT seq i)) sequences)))
       (incf i))))
 
-(cl:defun REDUCE (fn seq &KEY KEY FROM-END (START 0) END
-			      (INITIAL-VALUE nil initial-value-p))
-  (unless KEY
-    (setq KEY (cl:function IDENTITY)))
-  (unless END
-    (setq END (LENGTH seq)))
-  (let ((len (- END START))
-	result)
-    (cond
-      ((and (eq len 1) (not initial-value-p))
-       (ELT seq START))
-      ((zerop len)
-       (if initial-value-p
-	   INITIAL-VALUE
-	   (FUNCALL fn)))
-      (t
-       (if FROM-END
-	   (progn
-	     (when initial-value-p
-	       (decf END)
-	       (setq result (FUNCALL fn INITIAL-VALUE
-				     (FUNCALL KEY (ELT seq END)))))
-	     (do ((i (1- END) (1- i)))
-		 ((< i START))
-	       (setq result (FUNCALL fn (FUNCALL KEY (ELT seq i)) result))))
-	   (progn
-	     (when initial-value-p
-	       (setq result (FUNCALL fn INITIAL-VALUE
-				     (FUNCALL KEY (ELT seq START))))
-	       (incf START))
-	     (do ((i START (1+ i)))
-		 ((>= i END))
-	       (setq result (FUNCALL fn result (FUNCALL KEY (ELT seq i)))))))
-       result))))
+(defconst reduce-no-initial-value (make-symbol "NO-INITIAL-VALUE"))
+
+(cl:defun REDUCE (fn seq &KEY (KEY #'IDENTITY) FROM-END (START 0) END
+                              (INITIAL-VALUE reduce-no-initial-value))
+  (block REDUCE
+    (let* ((key (or KEY #'IDENTITY))
+           (end (or END (LENGTH seq)))
+           (step (if FROM-END -1 1))
+           (index (if FROM-END (1- end) START))
+           (remaining (- end START))
+           (result INITIAL-VALUE))
+      (when (eq INITIAL-VALUE reduce-no-initial-value)
+        (when (zerop remaining)
+          (return-from REDUCE (cl:values (FUNCALL fn))))
+        (setq result (FUNCALL key (ELT seq index)))
+        (incf index step)
+        (decf remaining))
+      (dotimes (i remaining)
+        (let ((item (FUNCALL key (ELT seq index))))
+          (setq result (if FROM-END (FUNCALL fn item result)
+                         (FUNCALL fn result item))))
+        (incf index step))
+      (cl:values result))))
 
 (cl:defun COUNT (obj seq &KEY FROM-END TEST TEST-NOT (START 0) END KEY)
   (when (and TEST TEST-NOT)

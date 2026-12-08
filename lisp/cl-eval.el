@@ -537,7 +537,7 @@
                 (case kind
                   (:required
                    (unless args
-                     (ERROR "No value for required parameter."))
+                     (ERROR 'PROGRAM-ERROR))
                    (bind-param var (pop args)))
                   (&OPTIONAL
                    (let ((present (consp args)))

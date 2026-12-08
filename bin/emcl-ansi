@@ -18,12 +18,17 @@ cd "$work"
 
 run_tests='
   (let* ((name (el:getenv "ANSI_TEST"))
-         (tests (if name
+         (load-only (el:getenv "ANSI_LOAD_ONLY"))
+         (tests (if (and name (not load-only))
                     (list (or (find-symbol (string-upcase name) :cl-test)
                               (error "Unknown ANSI test ~A" name)))
                     (rt:pending-tests)))
          (passed 0)
          (failed 0))
+    (when load-only
+      (format t "~&ANSI suite loaded with ~D pending tests.~%" (length tests))
+      (finish-output)
+      (el:kill-emacs 0))
     (dolist (test tests)
       (if (rt:do-test test)
           (incf passed)

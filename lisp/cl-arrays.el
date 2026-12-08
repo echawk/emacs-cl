@@ -129,14 +129,15 @@
   (cond
     ((stringp string)
      string)
-    ((and (eq (vector-size string) (length (vector-storage string)))
-	  (zerop (vector-offset string)))
+    ((and (stringp (vector-storage string))
+          (= (LENGTH string) (length (vector-storage string)))
+          (zerop (or (vector-offset string) 0)))
      (vector-storage string))
     (t
      (let* ((size (LENGTH string))
-	    (new (make-string size (ch 0))))
+	    (new (make-string size 0)))
        (dotimes (i size)
-	 (aset new i (CHAR string i)))
+	 (aset new i (el-char (CHAR string i))))
        new))))
 
 (defun el-bool-vector (bool-vector)

@@ -56,7 +56,7 @@
 (defun FIND-PACKAGE (name)
   (if (PACKAGEP name)
       name
-      (let ((string (STRING name)))
+      (let ((string (el-string (STRING name))))
 	(find-if 
 	 (lambda (p)
 	   (or (STRING= string (PACKAGE-NAME p))
@@ -66,8 +66,9 @@
 (cl:defun MAKE-PACKAGE (name &KEY NICKNAMES USE)
   (let ((package (make-vector 8 'PACKAGE))
 	(use-packages (mapcar #'FIND-PACKAGE USE)))
-    (aset package 1 (STRING name))			;name
-    (aset package 2 (mapcar #'STRING NICKNAMES))	;nicknames
+    (aset package 1 (el-string (STRING name)))	;name
+    (aset package 2 (mapcar (lambda (nickname) (el-string (STRING nickname)))
+                            NICKNAMES))
     (aset package 3 nil)				;shadowing symbols
     (aset package 4 use-packages)			;use-list
     (aset package 5 nil)				;used-by-list

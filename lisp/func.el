@@ -176,6 +176,7 @@
 	(compile-file-p (and (boundp '*compile-file-mode*)
 			     *compile-file-mode*))
 	(temp (gensym))
+        (key (gensym))
 	(allow (gensym))
 	(val (gensym))
 	(keys (lambda-list-keys lambda-list))
@@ -195,9 +196,12 @@
 			vars)))
 	     (body
 	      `((while ,rest-sym
-		  (let ((,temp (position (pop ,rest-sym) ,keyword-list)) ,val)
+		  (let* ((,key (pop ,rest-sym))
+                         (,temp (position ,key ,keyword-list))
+                         ,val)
 		    ,@(unless allow-other-keys-p
-		       `((unless (or ,temp ,allow) (ERROR 'PROGRAM-ERROR))))
+		       `((unless (or ,temp (eq ,key ,allow-other-keys) ,allow)
+                           (ERROR 'PROGRAM-ERROR))))
 		    (when (null ,rest-sym)
 		      (ERROR 'PROGRAM-ERROR))
 		    (setq ,val (pop ,rest-sym))
@@ -211,7 +215,7 @@
 			   vars defaults))))
 	(unless allow-other-keys-p
 	  (setq body
-		`((let ((,allow (cadr (memq ,allow-other-keys ,rest-sym))))
+		`((let ((,allow (plist-get ,rest-sym ,allow-other-keys)))
 		    ,@body))))
 	body))))
 

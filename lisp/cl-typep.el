@@ -141,12 +141,7 @@
   (and (or (bit-vector-p object)
 	   (stringp object)
 	   (SIMPLE-VECTOR-P object))
-       (star-or type
-		(eq (UPGRADED-ARRAY-ELEMENT-TYPE type)
-		    (ARRAY-ELEMENT-TYPE object)))
-       (star-or dims
-		(eql dims 1)
-		(equal dims (list star)))))
+       (TYPEP object (list 'ARRAY type dims) env)))
 
 (define-typep (object (SINGLE-FLOAT &optional (low star) (high star)) env)
   (and (floatp object) (in-range object low high)))

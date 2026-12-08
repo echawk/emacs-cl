@@ -127,9 +127,9 @@
 (defun MINUSP (num)
   (cond
     ((or (integerp num) (floatp num))
-     (minusp num))
+     (if (minusp num) T nil))
     ((bignump num)
-     (minusp (aref num (1- (length num)))))
+     (if (minusp (aref num (1- (length num)))) T nil))
     ((ratiop num)
      (MINUSP (NUMERATOR num)))
     (t
@@ -138,9 +138,9 @@
 (defun PLUSP (num)
   (cond
     ((or (integerp num) (floatp num))
-     (plusp num))
+     (if (plusp num) T nil))
     ((bignump num)
-     (>= (aref num (1- (length num))) 0))
+     (if (>= (aref num (1- (length num))) 0) T nil))
     ((ratiop num)
      (PLUSP (NUMERATOR num)))
     (t
@@ -149,7 +149,7 @@
 (defun ZEROP (num)
   (cond
     ((or (integerp num) (floatp num))
-     (zerop num))
+     (if (zerop num) T nil))
     ((ratiop num)
      (ZEROP (NUMERATOR num)))
     ((COMPLEXP num)

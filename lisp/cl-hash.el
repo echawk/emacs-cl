@@ -5,6 +5,33 @@
 
 (IN-PACKAGE "EMACS-CL")
 
+(defun eql-hash (object)
+  (cond
+    ((CHARACTERP object) (sxhash (CHAR-CODE object)))
+    ((NUMBERP object) (sxhash object))
+    ((fboundp 'sxhash-eq) (sxhash-eq object))
+    (t 0)))
+
+(defun bounded-equal-hash (object depth)
+  ;; Bound the walk for deep or circular lists. Objects compared by identity
+  ;; must keep their hash when their contents change.
+  (cond
+    ((zerop depth) 0)
+    ((consp object)
+     (logxor (* 33 (bounded-equal-hash (car object) (1- depth)))
+             (bounded-equal-hash (cdr object) (1- depth))))
+    ((STRINGP object) (sxhash (el-string object)))
+    ((BIT-VECTOR-P object) (LENGTH object))
+    ((PATHNAMEP object)
+     (bounded-equal-hash (list (PATHNAME-DIRECTORY object)
+                               (PATHNAME-NAME object)
+                               (PATHNAME-TYPE object))
+                         (1- depth)))
+    (t (eql-hash object))))
+
+(defun equal-hash (object)
+  (logand most-positive-fixnum (bounded-equal-hash object 6)))
+
 (if (eval-when-compile (eq (type-of (make-hash-table)) 'hash-table))
     (progn
       (cl:defun MAKE-HASH-TABLE (&KEY TEST (SIZE 10) REHASH-SIZE
@@ -12,8 +39,8 @@
 	(make-hash-table :test (el-test TEST) :size SIZE))
 
       (when (eval-when-compile (fboundp 'define-hash-table-test))
-	(define-hash-table-test 'EQL #'EQL #'sxhash)
-	(define-hash-table-test 'EQUAL #'EQUAL #'sxhash)
+	(define-hash-table-test 'EQL #'EQL #'eql-hash)
+	(define-hash-table-test 'EQUAL #'EQUAL #'equal-hash)
 	(define-hash-table-test 'EQUALP #'EQUALP #'equalp-hash)
 
 	(defun equalp-hash (object)
@@ -122,6 +149,4 @@
   (clrhash (htab hash))
   hash)
 
-(if (eval-when-compile (fboundp 'sxhash))
-    (fset 'SXHASH (symbol-function 'sxhash))
-    (defun SXHASH (object) 42))
+(fset 'SXHASH (symbol-function 'equal-hash))

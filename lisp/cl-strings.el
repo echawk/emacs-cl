@@ -21,7 +21,7 @@
     ((SIMPLE-STRING-P string)
      (SCHAR string index))
     ((STRINGP string)
-     (SCHAR (aref string 2) index))
+     (CHAR (vector-storage string) (+ index (or (vector-offset string) 0))))
     (t
      (type-error string 'STRING))))
 
@@ -30,7 +30,7 @@
     ((SIMPLE-STRING-P ,string)
      (setf (SCHAR ,string ,index) ,char))
     ((STRINGP ,string)
-     (setf (SCHAR (aref ,string 2) ,index) ,char))
+     (SET-CHAR ,char ,string ,index))
     (t
      (type-error ,string 'STRING))))
 
@@ -49,7 +49,7 @@
     ((SIMPLE-STRING-P string)
      (SET-SCHAR char string index))
     ((STRINGP string)
-     (SET-SCHAR char (aref string 2) index))
+     (SET-CHAR char (vector-storage string) (+ index (or (vector-offset string) 0))))
     (t
      (type-error string 'STRING))))
 
@@ -151,8 +151,8 @@
     (SUBSEQ string 0 (1+ i))))
 
 (cl:defun STRING= (string1 string2 &KEY (START1 0) END1 (START2 0) END2)
-  (setq string1 (STRING string1))
-  (setq string2 (STRING string2))
+  (setq string1 (el-string (STRING string1)))
+  (setq string2 (el-string (STRING string2)))
   (string= (substring string1 START1 END1)
 	   (substring string2 START2 END2)))
 

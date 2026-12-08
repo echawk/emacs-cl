@@ -219,6 +219,14 @@
    (a 2 3 4 5)
    (a '(b 1 c) d)))
 
+(defmacro nested-template (value)
+  `(let ((local ,value))
+     `(,local ,',value)))
+
+(deftest "nested backquote preserves inner lexical references"
+  (nested-template 42)
+  (42 42))
+
 (deftest "reading character constants"
   (concatenate 'string '(#\A #\Space #\( #\) #\* #\# #\\ #\"))
   "A ()*#\\\"")
@@ -807,6 +815,20 @@
         finally (return (list nicknames documentation)))
   ((one two) (doc)))
 
+(deftest "nested loop conditional actions and typed variables"
+  (let ((actions nil))
+    (list (loop for value in '("a" "b")
+                for name of-type string = value
+                when name
+                  unless (equal name "b")
+                    do (push :first actions) (push :second actions)
+                  end
+                  and do (push name actions)
+                end
+                collect name)
+          (reverse actions)))
+  (("a" "b") (:first :second "a" "b")))
+
 (deftest "flet and labels"
   (macrolet
       ((test (flet)
@@ -922,6 +944,110 @@
         (el:commandp 'el:emcl-test-command)
         (el:call-interactively 'el:emcl-test-command))
   (#t #t #t 42))
+
+(defclass shared-slot-base ()
+  ((item :allocation :class :initarg :item :initform 10 :accessor shared-item)))
+(defclass shared-slot-child (shared-slot-base) ())
+(defclass shared-slot-local (shared-slot-base)
+  ((item :allocation :instance)))
+(defclass shared-slot-override (shared-slot-base)
+  ((item :allocation :class :initform 40)))
+
+(deftest "class-allocated slot storage"
+  (let* ((a (make-instance 'shared-slot-base :item 10))
+         (b (make-instance 'shared-slot-child))
+         (local (make-instance 'shared-slot-local :item 20)))
+    (setf (shared-item b) 30)
+    (let ((result (list (shared-item a) (shared-item local)
+                        (shared-item (make-instance 'shared-slot-override)))))
+      (slot-makunbound a 'item)
+      (let ((unbound (handler-case (shared-item (make-instance 'shared-slot-child))
+                       (unbound-slot (condition) (eq (cell-error-name condition) 'item)))))
+        (setf (shared-item a) 10)
+        (append result (list unbound)))))
+  (30 20 40 #t))
+
+(defmethod eql-dispatch ((object symbol)) :symbol)
+(defmethod eql-dispatch ((object (eql :first))) (list :first (call-next-method)))
+(defmethod eql-dispatch ((object (eql :second))) :second)
+
+(deftest "EQL method dispatch"
+  (list (eql-dispatch :other)
+        (eql-dispatch :first)
+        (eql-dispatch :second)
+        (eql-dispatch :other)
+        (length (compute-applicable-methods #'eql-dispatch '(:first))))
+  (:symbol (:first :symbol) :second :symbol 2))
+
+(defmethod declared-method ((object symbol) &optional (offset 0) &key (delta 0))
+  "Add DELTA and OFFSET."
+  (declare (ignore object))
+  (return-from declared-method (+ offset delta)))
+
+(deftest "method declarations and optional arguments"
+  (list (declared-method :symbol 40 :delta 2) (eq (eql 42 42) t))
+  (42 #t))
+
+(deftest "numeric predicates return Common Lisp truth values"
+  (list (eq (zerop 0) (null nil))
+        (eq (plusp 1) (null nil))
+        (eq (minusp -1) (null nil)))
+  (#t #t #t))
+
+(deftest "equal hash keys containing mutable identity objects"
+  (let* ((vector (vector 0))
+         (key (list vector))
+         (table (make-hash-table :test 'equal))
+         (hash (sxhash key)))
+    (setf (gethash key table) 42
+          (aref vector 0) 1)
+    (list (gethash (list vector) table)
+          (= (sxhash key) hash)))
+  (42 #t))
+
+(deftest "restart unwinds before entering its clause"
+  (handler-bind ((simple-error (lambda (condition) (use-value 41 condition))))
+    (restart-case (error "test")
+      (use-value (n) (list (1+ n) (find-restart 'use-value)))))
+  (42 nil))
+
+(deftest "restart report and interactive arguments"
+  (let ((report nil))
+    (restart-case
+        (progn
+          (setq report (princ-to-string (find-restart 'use-value)))
+          (invoke-restart-interactively 'use-value))
+      (use-value (n)
+        :report "Supply a value"
+        :interactive (lambda () (list 42))
+        (list report n))))
+  ("Supply a value" 42))
+
+(deftest "displaced and fill-pointer package names"
+  (let* ((name (make-array 4 :element-type 'character :fill-pointer 3
+                             :displaced-to "xPACKy" :displaced-index-offset 1))
+         (package (make-package name :use nil)))
+    (unwind-protect
+         (let ((*package* *package*))
+           (list (package-name (eval (list 'in-package name)))
+                 (eq *package* package)))
+      (delete-package package)))
+  ("PAC" #t))
+
+(deftest "reduce initial value and ordering"
+  (list (reduce #'cons nil :initial-value nil)
+        (reduce #'+ '(3) :key #'1+)
+        (reduce #'cons '(1 2 3) :from-end t :initial-value nil)
+        (reduce #'- '(1 2 3))
+        (reduce #'- '(1 2 3) :from-end t :initial-value 4)
+        (reduce #'+ '(1 2 3) :allow-other-keys nil))
+  (nil 4 (1 2 3) -4 -2 6))
+
+(deftest "sized simple array types"
+  (list (typep #(x y) '(simple-vector 2))
+        (typep #(x y) '(simple-vector 3))
+        (typep "xy" '(simple-string 2)))
+  (#t nil #t))
 
 (format t "~&~@
   All tests completed.~@

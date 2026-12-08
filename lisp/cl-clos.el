@@ -11,6 +11,12 @@
 
 (setq *std-instance-tag* (FIND-SYMBOL "STD-INSTANCE" "CLOSETTE"))
 
+(dolist (name '("GENERIC-FUNCTION-METHODS" "METHOD-SPECIALIZERS"
+                "INTERN-EQL-SPECIALIZER" "EQL-SPECIALIZER-OBJECT"))
+  (fset (FIND-SYMBOL name "MOP") (clos-function name)))
+(ensure-type (FIND-SYMBOL "EQL-SPECIALIZER" "MOP")
+             (lambda (object _env) (clos-call "EQL-SPECIALIZER-P" object)))
+
 ;;;; MAKE-LOAD-FORM.  Its T method, built-in-make-load-form in
 ;;;; cl-compile.el, is needed by COMPILE-FILE for literals that aren't
 ;;;; trivially printable (e.g. shared or circular structure).

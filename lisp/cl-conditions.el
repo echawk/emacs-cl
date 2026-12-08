@@ -94,12 +94,13 @@
     (INVOKE-DEBUGGER condition)))
 
 (defmacro* restart-bind (bindings &body body)
-  `(let ((*restart-alist*
-	  (append (list ,@(mapcar (lambda (binding)
-				    `(CONS ',(first binding)
-				           ,(second binding)))
-				  bindings))
-		  *restart-alist*)))
+  `(let ((*active-restarts*
+          (append (list ,@(mapcar (lambda (binding)
+                                    `(make-restart ',(first binding)
+                                                   ,(second binding)
+                                                   ,@(cddr binding)))
+                                  bindings))
+                  *active-restarts*)))
      ,@body))
 
 (defun* CERROR (format datum &rest args)
@@ -270,77 +271,148 @@
 ;;   (apply #'MAKE-INSTANCE type args))
 
 (DEFSTRUCT (RESTART
-	     (:constructor make-restart (NAME handler &OPTIONAL condition))
-	     (:predicate restartp))
-  NAME handler condition)
+             (:constructor allocate-restart
+                 (NAME handler report-function interactive-function test-function))
+             (:predicate restartp))
+  NAME handler report-function interactive-function test-function)
 
-(DEFVAR *restart-alist* nil)
+(cl:defun make-restart (name handler &KEY REPORT-FUNCTION INTERACTIVE-FUNCTION TEST-FUNCTION)
+  (allocate-restart name handler REPORT-FUNCTION INTERACTIVE-FUNCTION TEST-FUNCTION))
+
+(DEFVAR *active-restarts* nil)
+(DEFVAR *condition-restarts* nil)
+
+(defun restart-visible-p (restart condition)
+  (and (or (null condition)
+           (some (lambda (entry)
+                   (and (eq (car entry) condition) (memq restart (cdr entry))))
+                 *condition-restarts*)
+           (not (some (lambda (entry) (memq restart (cdr entry)))
+                      *condition-restarts*)))
+       (let ((test (RESTART-test-function restart)))
+         (or (null test) (FUNCALL test condition)))))
 
 (defun COMPUTE-RESTARTS (&optional condition)
-  (mapcar (lambda (cons) (make-restart (car cons) (cdr cons)))
-	  *restart-alist*))
+  (remove-if-not (lambda (restart) (restart-visible-p restart condition))
+                 *active-restarts*))
 
-(defun FIND-RESTART (restart &optional condition)
-  ;; TODO: consider condition
-  (cond
-    ((restartp restart)		restart)
-    ((null restart)		(error "TODO"))
-    ((symbolp restart)		(let ((cons (assq restart *restart-alist*)))
-				  (when cons
-				    (make-restart restart (cdr cons)))))
-    (t				(type-error restart '(OR RESTART SYMBOL)))))
+(defun FIND-RESTART (designator &optional condition)
+  (unless (or (symbolp designator) (restartp designator))
+    (type-error designator '(OR RESTART SYMBOL)))
+  (find-if (lambda (restart)
+             (and (or (eq restart designator)
+                      (and designator (eq (RESTART-NAME restart) designator)))
+                  (restart-visible-p restart condition)))
+           *active-restarts*))
 
-(defun INVOKE-RESTART (restart-designator &rest args)
-  (let ((restart (FIND-RESTART restart-designator)))
+(defun resolve-invoked-restart (designator)
+  (if (restartp designator)
+      (and (memq designator *active-restarts*) designator)
+    (FIND-RESTART designator)))
+
+(defun INVOKE-RESTART (designator &rest args)
+  (let ((restart (resolve-invoked-restart designator)))
     (if restart
-	(APPLY (RESTART-handler restart) args)
-	(ERROR 'CONTROL-ERROR))))
+        (APPLY (RESTART-handler restart) args)
+      (ERROR 'CONTROL-ERROR))))
 
-;;; TODO: INVOKE-RESTART-INTERACTIVELY
+(defun INVOKE-RESTART-INTERACTIVELY (designator)
+  (let ((restart (resolve-invoked-restart designator)))
+    (unless restart (ERROR 'CONTROL-ERROR))
+    (let ((interactive (RESTART-interactive-function restart)))
+      (APPLY (RESTART-handler restart) (when interactive (FUNCALL interactive))))))
 
 (cl:defmacro RESTART-BIND (bindings &body forms)
-  `(LET ((*restart-alist*
-	  (APPEND (LIST ,@(mapcar (lambda (binding)
-				    `(CONS (QUOTE ,(first binding))
-				           ,(second binding)))
-				  bindings))
-		  *restart-alist*)))
+  `(LET ((*active-restarts*
+          (APPEND (LIST ,@(mapcar (lambda (binding)
+                                    `(make-restart (QUOTE ,(first binding))
+                                                   ,(second binding)
+                                                   ,@(cddr binding)))
+                                  bindings))
+                  *active-restarts*)))
      ,@forms))
 
-;;; TODO: RESTART-CASE
+(cl:defmacro WITH-CONDITION-RESTARTS (condition restarts &body body)
+  `(LET ((*condition-restarts* (ACONS ,condition ,restarts *condition-restarts*)))
+     ,@body))
 
-;;; RESTART-NAME defined by defstruct.
+(cl:defmacro RESTART-CASE (form &rest clauses &environment env)
+  (setq form (MACROEXPAND form env))
+  (with-gensyms (done transfer arguments selected entries datum prompt)
+    (let ((bindings nil)
+          (handlers nil))
+      (dolist (clause clauses)
+        (destructuring-bind (name lambda-list &rest body) clause
+          (let ((tag (gensym))
+                (options nil))
+            (while (memq (car body) (list (kw REPORT) (kw INTERACTIVE) (kw TEST)))
+              (let ((option (pop body))
+                    (value (pop body)))
+                (setq options
+                      (append options
+                              (list (cond ((eq option (kw REPORT)) (kw REPORT-FUNCTION))
+                                          ((eq option (kw INTERACTIVE)) (kw INTERACTIVE-FUNCTION))
+                                          (t (kw TEST-FUNCTION)))
+                                    (if (and (eq option (kw REPORT)) (stringp value))
+                                        `(LAMBDA (stream) (WRITE-STRING ,value stream))
+                                      `(FUNCTION ,value)))))))
+            (push `(,name (LAMBDA (&REST ,arguments)
+                            (THROW ,transfer (CONS (QUOTE ,tag) ,arguments)))
+                          ,@options)
+                  bindings)
+            (push `(,tag (APPLY (LAMBDA ,lambda-list ,@body) (CDR ,selected))) handlers))))
+      ;; Associate the newly established restarts with a condition directly
+      ;; signaled by the protected form.
+      (let* ((operator (and (consp form) (car form)))
+             (type (cdr (assq operator '((SIGNAL . SIMPLE-CONDITION)
+                                        (ERROR . SIMPLE-ERROR)
+                                        (CERROR . SIMPLE-ERROR)
+                                        (WARN . SIMPLE-WARNING)))))
+             (protected
+              (if type
+                  (let* ((args (cdr form))
+                         (cerrorp (eq operator 'CERROR))
+                         (continue (when cerrorp (pop args))))
+                    `(LET* (,@(when cerrorp `((,prompt ,continue)))
+                             (,datum (condition ,(car args) (LIST ,@(cdr args))
+                                                (QUOTE ,type))))
+                       (WITH-CONDITION-RESTARTS ,datum
+                           (LDIFF *active-restarts* ,entries)
+                         (,operator ,@(when cerrorp (list prompt)) ,datum))))
+                form)))
+        `(BLOCK ,done
+           (LET* ((,transfer (GENSYM))
+                  ,@(when type `((,entries *active-restarts*)))
+                  (,selected (CATCH ,transfer
+                               (RETURN-FROM ,done
+                                 (RESTART-BIND ,(nreverse bindings) ,protected)))))
+             (CASE (CAR ,selected) ,@(nreverse handlers))))))))
 
-;;; TODO: WITH-CONDITION-RESTARTS
-
-;;; TODO: WITH-SIMPLE-RESTART
-; (cl:defmacro WITH-SIMPLE-RESTART ((name format &rest args)
-; 				  &body body)
-;   `(RESTART-CASE (PROGN ,@body)
-;      (,name ()
-;        :report (LAMBDA (stream) (FORMAT stream ,format ,@args))
-;        (cl:values nil T))))
+(cl:defmacro WITH-SIMPLE-RESTART ((name format-control &rest args) &body body)
+  `(RESTART-CASE (PROGN ,@body)
+     (,name ()
+       ,(kw REPORT) (LAMBDA (stream) (FORMAT stream ,format-control ,@args))
+       (VALUES nil T))))
 
 (defun ABORT (&optional condition)
-  (INVOKE-RESTART 'ABORT))
+  (let ((restart (FIND-RESTART 'ABORT condition)))
+    (if restart (INVOKE-RESTART restart) (ERROR 'CONTROL-ERROR))))
 
 (defun CONTINUE (&optional condition)
-  (let ((restart (FIND-RESTART 'CONTINUE)))
-    (when restart
-      (INVOKE-RESTART restart))))
+  (let ((restart (FIND-RESTART 'CONTINUE condition)))
+    (when restart (INVOKE-RESTART restart))))
 
 (defun MUFFLE-WARNING (&optional condition)
-  (INVOKE-RESTART 'MUFFLE-WARNING))
+  (let ((restart (FIND-RESTART 'MUFFLE-WARNING condition)))
+    (if restart (INVOKE-RESTART restart) (ERROR 'CONTROL-ERROR))))
 
 (defun STORE-VALUE (value &optional condition)
-  (let ((restart (FIND-RESTART 'STORE-VALUE)))
-    (when restart
-      (INVOKE-RESTART restart value))))
+  (let ((restart (FIND-RESTART 'STORE-VALUE condition)))
+    (when restart (INVOKE-RESTART restart value))))
 
 (defun USE-VALUE (value &optional condition)
-  (let ((restart (FIND-RESTART 'USE-VALUE)))
-    (when restart
-      (INVOKE-RESTART restart value))))
+  (let ((restart (FIND-RESTART 'USE-VALUE condition)))
+    (when restart (INVOKE-RESTART restart value))))
 
 
 (DEFINE-CONDITION PROGRAM-ERROR (ERROR) ())

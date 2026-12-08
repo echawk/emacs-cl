@@ -141,6 +141,8 @@ than shadowing them; USE-PACKAGE additionally exposes its extra exports."
 	    (mapc #'load-cl-file *cl-files*)
 	    (populate-packages)
 	    (load-closette (file-name-directory load-file-name))
+	    (LOAD (expand-file-name "sicl-slot-macros.lisp"
+	                            (file-name-directory load-file-name)))
 	    (garbage-collect))
 	(when old-byte-compile-warn-obsolete
 	  (fset 'byte-compile-warn-obsolete old-byte-compile-warn-obsolete))

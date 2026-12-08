@@ -295,7 +295,7 @@
   `(LET ((*PACKAGE*			*cl-user-package*)
 	 (*PRINT-ARRAY*			T)
 	 (*PRINT-BASE*			10)
-	 (*PRINT-CASE*			(kw UPCASE))
+	 (*PRINT-CASE*			(QUOTE ,(kw UPCASE)))
 	 (*PRINT-CIRCLE*		nil)
 	 (*PRINT-ESCAPE*		T)
 	 (*PRINT-GENSYM*		T)
@@ -743,7 +743,10 @@
 	     (collapse-nested-bq-commas (second form))
 	   (if (and changed (not unsupported))
 	       `(LIST (QUOTE QUOTE) ,(optimize-bq (expand-bq collapsed)))
-	       (cons 'APPEND (expand-bq-list form)))))
+	       ;; Expand the inner template first. Its ordinary commas
+	       ;; belong to that expansion, so the outer backquote must
+	       ;; treat their resulting expressions as template data.
+	       (expand-bq (optimize-bq (expand-bq (second form)))))))
        (t
 	(cons 'APPEND (expand-bq-list form)))))
     ((SIMPLE-VECTOR-P form)

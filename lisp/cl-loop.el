@@ -154,6 +154,9 @@
 
 (define-loop-clause ("FOR" "AS") ()
   (let* ((var (pop forms))
+         (type (when (peek= "OF-TYPE")
+                 (pop forms)
+                 (pop forms)))
 	 (form (pop forms))
 	 (k (symbol-name form)))
     (cond
@@ -205,11 +208,13 @@
 ;; 	 (push `(SETQ ,var (FUNCALL ,by-fn ,var)) steps)))
 
       ((string= k "=")
-       (let ((form1 (pop forms)))
+       (let* ((value (pop forms))
+              (form1 (if (and type (symbolp var)) `(THE ,type ,value) value)))
 	 (cond
 	   ((peek= "THEN")
 	    (pop forms)
-	    (let ((form2 (pop forms)))
+	    (let* ((value (pop forms))
+                   (form2 (if (and type (symbolp var)) `(THE ,type ,value) value)))
 	      (push `((,var ,form1)) bindings)
 	      (push (assignment-form var form2) steps)))
 ;; 	      (push (if (atom var)
@@ -520,13 +525,13 @@
                 (setq s (parse-loop-clause s)))
               s)))
    (let ((s (parse-actions forms accumulator)))
-     (setq then (loop-body s))
+     (setq then (nreverse (loop-body s)))
      (setf (loop-body s) nil)
      (merge-loop-state s))
    (when (string= (symbol-name (first forms)) "ELSE")
      (pop forms)
      (let ((s (parse-actions forms accumulator)))
-       (setq else (loop-body s))
+       (setq else (nreverse (loop-body s)))
        (setf (loop-body s) nil)
        (merge-loop-state s)))
    (when (string= (symbol-name (first forms)) "END")
@@ -535,10 +540,6 @@
 	      (PROGN ,@then)
 	      ,(when else `(PROGN ,@else)))
 	 body))))
-
-(define-loop-clause "UNLESS" ()
-  (let ((form (pop forms)))
-    (setq forms `(WHEN (NOT ,form) ,@forms))))
 
 ;; END terminates an IF conditional clause.  Its branch state has already
 ;; been incorporated by the IF handler.
@@ -560,11 +561,14 @@
     (push (pop forms) epilogue)))
 
 (defun parse-loop-clause (state)
-  (let* ((k (symbol-name (pop (loop-forms state))))
-	 (fn (gethash k *loop-clause-handlers*)))
-    (if fn
-	(funcall fn state)
-	(ERROR "Unknown LOOP keyword: ~A" k))))
+  (let ((keyword (symbol-name (pop (loop-forms state)))))
+    (when (string= keyword "UNLESS")
+      (push `(NOT ,(pop (loop-forms state))) (loop-forms state))
+      (setq keyword "WHEN"))
+    (let ((handler (gethash keyword *loop-clause-handlers*)))
+      (if handler
+          (funcall handler state)
+          (ERROR "Unknown LOOP keyword: ~A" keyword)))))
 
 (defun expand-extended-loop (forms)
   (let ((state (make-loop-state forms))
