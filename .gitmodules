@@ -31,3 +31,6 @@
 [submodule "lib/alexandria"]
 	path = lib/alexandria
 	url = https://gitlab.common-lisp.net/alexandria/alexandria.git
+[submodule "lib/concrete-syntax-tree"]
+	path = lib/concrete-syntax-tree
+	url = https://github.com/s-expressionists/Concrete-Syntax-Tree.git

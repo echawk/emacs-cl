@@ -74,6 +74,11 @@ SICL library candidates
   submodule uses Alexandria, Acclimation, and the Closer to MOP adapter.
   Reader clients can use `eclector.reader:read-from-string` to exercise
   it independently of the runtime reader. [Eclector manual](https://s-expressionists.github.io/Eclector/eclector.html)
+* [Concrete Syntax Tree](https://github.com/s-expressionists/Concrete-Syntax-Tree)
+  provides syntax trees with source metadata and depends on Acclimation.
+  The submodule is registered as the `concrete-syntax-tree` ASDF system.
+  `cst:cst-from-expression` and `cst:raw` can be used to round-trip atoms
+  and lists through the compiled library.
 * Ctype is a candidate for TYPEP and SUBTYPEP. Its implementation-specific
   configuration covers class lookup, type expansion, and numeric formats.
   [Ctype reference manual](https://quickref.common-lisp.net/ctype.html)

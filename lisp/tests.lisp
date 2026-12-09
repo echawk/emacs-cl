@@ -932,6 +932,27 @@
     (funcall (funcall make-setter 40) 2))
   42)
 
+(deftest "compiled closures retain the binding from each recursive call"
+  (let ((walk (compile nil '(lambda (root)
+                             (labels ((visit (tail)
+                                        (when tail
+                                          (let ((value (car tail)))
+                                            (cons (lambda () value)
+                                                  (visit (cdr tail)))))))
+                               (visit root))))))
+    (mapcar #'funcall (funcall walk '(first second third))))
+  (first second third))
+
+(deftest "compiled sibling closures share updates to their binding"
+  (let* ((make-counter (compile nil '(lambda (value)
+                                       (list (lambda () (incf value))
+                                             (lambda () value)))))
+         (counter (funcall make-counter 0)))
+    (list (funcall (second counter))
+          (funcall (first counter))
+          (funcall (second counter))))
+  (0 1 1))
+
 (defmacro foo1 (&whole w) (cdr w))
 (defmacro foo2 (&whole w x) `(cons ',x ',w))
 (defmacro foo3 (&rest x) `',x)
