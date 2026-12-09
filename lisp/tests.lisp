@@ -924,6 +924,14 @@
    (#t 42)
    #t))
 
+(deftest "compiled closure captures a local setf function"
+  (let ((make-setter
+          (compile nil '(lambda (offset)
+                         (flet (((setf value) (new) (+ offset new)))
+                           (lambda (new) (funcall #'(setf value) new)))))))
+    (funcall (funcall make-setter 40) 2))
+  42)
+
 (defmacro foo1 (&whole w) (cdr w))
 (defmacro foo2 (&whole w x) `(cons ',x ',w))
 (defmacro foo3 (&rest x) `',x)
