@@ -329,7 +329,7 @@
   (let ((readtable (MAKE-READTABLE)))
     (setf (READTABLE-CASE readtable) (kw UPCASE))
 
-    (setf (READTABLE-SYNTAX-TYPE readtable) (make-vector 256 :constituent))
+    (setf (READTABLE-SYNTAX-TYPE readtable) (make-char-table nil :constituent))
 
     (do-plist (char type '(32 :whitespace
 			   92 :single-escape
@@ -339,7 +339,7 @@
     (dolist (char (mapcar #'CODE-CHAR '(9 10 12 13)))
       (SET-SYNTAX-FROM-CHAR char (ch 32) readtable readtable))
 
-    (setf (READTABLE-MACRO-TABLE readtable) (make-vector 256 nil))
+    (setf (READTABLE-MACRO-TABLE readtable) (make-char-table nil))
     (MAKE-DISPATCH-MACRO-CHARACTER (ch 35) T readtable)
 
     (do-plist (char fn (list (ch 34) #'double-quote-reader
@@ -438,8 +438,10 @@
       (unless (or *READ-SUPPRESS* nothingp)
 	(if (and (symbolp object) (string= (SYMBOL-NAME object) "."))
 	    (let ((cdr (READ stream T nil T)))
-	      (unless (ch= (READ-CHAR stream) 41)
-		(ERROR 'READER-ERROR))
+	      (while (not (ch= (PEEK-CHAR T stream) 41))
+		(MULTIPLE-VALUE-BIND (_object nothingp) (read1 stream t nil t t t)
+		  (unless nothingp (ERROR 'READER-ERROR))))
+	      (READ-CHAR stream)
 	      (return-from left-paren-reader
 		(cl:values (nconc (nreverse list) cdr))))
 	    (push object list))))))

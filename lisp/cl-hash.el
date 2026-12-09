@@ -51,8 +51,9 @@
 					   (sxhash (FLOAT (IMAGPART object)))))
 	    ((consp object)		(+ (equalp-hash (car object))
 					   (equalp-hash (cdr object))))
-	    ((STRINGP object)		(sxhash (STRING-UPCASE object)))
-	    (t				(ERROR "TODO: equalp-hash")))))
+	    ((ARRAYP object)		(equal-hash (ARRAY-DIMENSIONS object)))
+	    ((PATHNAMEP object)		(equal-hash object))
+	    (t				(eql-hash object)))))
 
       (defun el-test (fn)
 	(cond

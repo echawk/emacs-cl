@@ -541,29 +541,36 @@
   (REMOVE-IF (lambda (x) (FUNCALL TEST obj x)) seq (kw FROM-END) FROM-END
 	     (kw START) START (kw END) END (kw COUNT) COUNT (kw KEY) KEY))
 
-(defun list-remove (predicate list end count key)
-  (cond
-    ((or (null list) (zerop end) (when count (zerop count)))
-     nil)
-    ((FUNCALL predicate (FUNCALL key (first list)))
-     (list-remove predicate (rest list) (1- end) (when count (1- count)) key))
-    (t
-     (cons (first list)
-	   (list-remove predicate (rest list) (1- end) count key)))))
-
 (cl:defun REMOVE-IF (predicate seq &KEY FROM-END (START 0) END COUNT KEY)
-  (unless KEY
-    (setq KEY #'IDENTITY))
-  (cond
-    ((listp seq)
-     (if FROM-END
-	 (ERROR "REMOVE-IF doesn't implement :FROM-END T.")
-	 (list-remove predicate (nthcdr START seq) (or END (LENGTH seq))
-		      COUNT KEY)))
-    ((VECTORP seq)
-     (ERROR "REMOVE-IF not implemented for vectors."))
-    (t
-     (type-error seq 'SEQUENCE))))
+  (let* ((vectorp (VECTORP seq))
+         (length (LENGTH seq))
+         (end (or END length))
+         (key (or KEY #'IDENTITY))
+         (kept nil))
+    (unless (and (integerp START) (integerp end) (<= 0 START end length))
+      (ERROR 'TYPE-ERROR))
+    (when (and COUNT (not (INTEGERP COUNT)))
+      (type-error COUNT 'INTEGER))
+    (cl-flet ((visit (element index)
+                (if (and (<= START index) (< index end)
+                         (or (null COUNT) (PLUSP COUNT))
+                         (FUNCALL predicate (FUNCALL key element)))
+                    (when COUNT (setq COUNT (cl:1- COUNT)))
+                  (push element kept))))
+      (if vectorp
+          (dotimes (step length)
+            (let ((index (if FROM-END (- length step 1) step)))
+              (visit (AREF seq index) index)))
+        (let ((index (if FROM-END (1- length) 0))
+              (step (if FROM-END -1 1)))
+          (dolist (element (if FROM-END (reverse seq) seq))
+            (visit element index)
+            (setq index (+ index step))))))
+    (unless FROM-END (setq kept (nreverse kept)))
+    (if vectorp
+        (MAKE-ARRAY (length kept) (kw ELEMENT-TYPE) (ARRAY-ELEMENT-TYPE seq)
+                                  (kw INITIAL-CONTENTS) kept)
+      kept)))
 
 (cl:defun REMOVE-IF-NOT (predicate &REST args)
   ;;(apply (cl:function REMOVE-IF) (COMPLEMENT predicate) args))

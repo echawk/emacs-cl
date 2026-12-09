@@ -50,11 +50,7 @@
 	(when (null (cdr e))
 	  (ERROR 'PROGRAM-ERROR))
 	(setq evar (second e))
-	(let ((x lambda-list))
-	  (while x
-	    (when (eq (cadr x) '&environment)
-	      (setf (cdr x) (cdddr x)))
-	    (setq x (cdr x)))))
+	(setq lambda-list (append (cl-ldiff lambda-list e) (cddr e))))
       (if (eq (first lambda-list) '&whole)
 	  (unless (= (length lambda-list) 2)
 	    (push (gensym) (cddr lambda-list)))

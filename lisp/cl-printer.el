@@ -35,11 +35,21 @@
 ;;; TODO:          PPRINT-LINEAR
 ;;; TODO:          PPRINT-TABULAR
 
-;;; TODO: Function PPRINT-INDENT
+;; The current streams have no pretty-printing logical blocks.
+(defun PPRINT-INDENT (relative-to n &optional stream)
+  (unless (memq relative-to (list (kw BLOCK) (kw CURRENT)))
+    (type-error relative-to (list 'MEMBER (kw BLOCK) (kw CURRENT))))
+  (unless (REALP n)
+    (type-error n 'REAL))
+  nil)
 
 ;;; TODO: Macro PPRINT-LOGICAL-BLOCK
 
-;;; TODO: Function PPRINT-NEWLINE
+(defun PPRINT-NEWLINE (kind &optional stream)
+  (let ((kinds (list (kw LINEAR) (kw FILL) (kw MISER) (kw MANDATORY))))
+    (unless (memq kind kinds)
+      (type-error kind (cons 'MEMBER kinds))))
+  nil)
 
 ;;; TODO: Local Macro PPRINT-POP
 

@@ -131,5 +131,15 @@
 (defun REQUIRE (name &optional pathnames)
   (let ((string (STRING name)))
     (unless (find string *MODULES* :test #'STRING=)
-      (do-list-designator (file pathnames)
-	(LOAD file)))))
+      (cond
+        (pathnames
+         (do-list-designator (file pathnames)
+           (LOAD file)))
+        ((string= (upcase (el-string string)) "ASDF")
+         (unless (find "ASDF" *MODULES* :test #'STRING=)
+           (let ((file (expand-file-name "asdf/build/asdf-emcl.lisp"
+                                         emacs-cl-root-directory)))
+             (unless (file-readable-p file)
+               (ERROR "Build ASDF first with make asdf-emcl in ~A"
+                      emacs-cl-root-directory))
+             (LOAD file))))))))

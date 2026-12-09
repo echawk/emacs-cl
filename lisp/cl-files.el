@@ -41,22 +41,27 @@
 
 (defun DIRECTORY (pathname-designator)
   (let ((pathname (MERGE-PATHNAMES pathname-designator)))
-    (if (WILD-PATHNAME-P pathname (kw DIRECTORY))
+    (cond
+      ((WILD-PATHNAME-P pathname (kw DIRECTORY))
 	(let* ((dir (PATHNAME-DIRECTORY pathname))
 	       (x (pop dir))
 	       (name (cond
 		       ((eq x (kw ABSOLUTE)) "/")
 		       ((or (null x) (eq x (kw RELATIVE))) "./")
 		       (t (error "error")))))
-	  (wild-directories name dir pathname nil))
-	(let ((result nil)
+	  (wild-directories name dir pathname nil)))
+      ((and (null (PATHNAME-NAME pathname)) (null (PATHNAME-TYPE pathname)))
+       (when (file-directory-p (NAMESTRING pathname))
+         (list (TRUENAME pathname))))
+      (t
+       (let ((result nil)
 	      (dir (MAKE-PATHNAME (kw DIRECTORY)
 				  (PATHNAME-DIRECTORY pathname))))
 	  (dolist (file (directory-files (DIRECTORY-NAMESTRING pathname)))
 	    (setq file (MERGE-PATHNAMES file dir))
 	    (when (PATHNAME-MATCH-P file pathname)
 	      (push file result)))
-	  result))))
+	  result)))))
 
 (defun PROBE-FILE (pathname-designator)
   (let ((pathname (MERGE-PATHNAMES pathname-designator)))

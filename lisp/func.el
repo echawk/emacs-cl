@@ -151,19 +151,13 @@
       (when (eq kind '&KEY)
 	(collect key)))))
 
-(defun lambda-list-keyword-vars (lambda-list env &optional include-supplied)
+(defun lambda-list-keyword-bindings (lambda-list env)
   (with-collector collect
-    (do-lambda-list ((var nil supp) kind lambda-list)
+    (do-lambda-list ((var default supplied) kind lambda-list)
       (when (eq kind '&KEY)
-	(collect (if env (lexical-value var env) var))
-	(when (and supp include-supplied)
-	  (collect (if env (lexical-value supp env) supp)))))))
-
-(defun lambda-list-keyword-defaults (lambda-list)
-  (with-collector collect
-    (do-lambda-list ((var default) kind lambda-list)
-      (when (eq kind '&KEY)
-	(collect default)))))
+        (collect (list (if env (lexical-value var env) var)
+                       (if (and env supplied) (lexical-value supplied env) supplied)
+                       default))))))
 
 (defun load-time-symbol (sym)
   (if (or (not (boundp '*keyword-package*))
@@ -173,27 +167,24 @@
 
 (defun keyword-assignments (lambda-list env)
   (let ((allow-other-keys-p (memq '&ALLOW-OTHER-KEYS lambda-list))
-	(compile-file-p (and (boundp '*compile-file-mode*)
-			     *compile-file-mode*))
 	(temp (gensym))
         (key (gensym))
 	(allow (gensym))
 	(val (gensym))
 	(keys (lambda-list-keys lambda-list))
-	(vars (lambda-list-keyword-vars lambda-list env))
-	(defaults (lambda-list-keyword-defaults lambda-list)))
+	(bindings (lambda-list-keyword-bindings lambda-list env)))
     (when keys
-      (let* ((list `(list ,@(mapcar #'load-time-symbol keys)))
-	      (keyword-list list)
+      (let* ((keyword-list `(list ,@(mapcar #'load-time-symbol keys)))
 	      (allow-other-keys `(emacs-cl-keyword "ALLOW-OTHER-KEYS"))
 	     (assignments
 	      (let ((i -1))
-		(mapcar (lambda (var)
-			  (setq i (1+ i))
-			  `((eql ,temp ,i)
-                            (when (eq ,var ',unbound)
-                              (setq ,var ,val))))
-			vars)))
+		(mapcar (lambda (binding)
+                          (cl-destructuring-bind (var supplied _default) binding
+                            `((eql ,temp ,(cl-incf i))
+                              (when (eq ,var ',unbound)
+                                (setq ,var ,val)
+                                ,@(when supplied `((setq ,supplied 'T)))))))
+			bindings)))
 	     (body
 	      `((while ,rest-sym
 		  (let* ((,key (pop ,rest-sym))
@@ -206,13 +197,11 @@
 		      (ERROR 'PROGRAM-ERROR))
 		    (setq ,val (pop ,rest-sym))
 		    (cond ,@assignments)))
-		,@(mappend (lambda (var default)
-			     `((when (eq ,var ',unbound)
-				 (setq ,var
-				       ,(if env
-					    (compile-form default env)
-					    default)))))
-			   vars defaults))))
+		,@(mapcar (lambda (binding)
+                            (cl-destructuring-bind (var _supplied default) binding
+                              `(when (eq ,var ',unbound)
+                                 (setq ,var ,(if env (compile-form default env) default)))))
+			  bindings))))
 	(unless allow-other-keys-p
 	  (setq body
 		`((let ((,allow (plist-get ,rest-sym ,allow-other-keys)))

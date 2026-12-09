@@ -158,17 +158,44 @@
        new))))
 
 (cl:defun ADJUST-ARRAY (array new-dimensions
-			&KEY ELEMENT-TYPE INITIAL-ELEMENT INITIAL-CONTENTS
+			&KEY (ELEMENT-TYPE (ARRAY-ELEMENT-TYPE array)) INITIAL-ELEMENT
+			     (INITIAL-CONTENTS nil contents-supplied-p)
 			     FILL-POINTER DISPLACED-TO DISPLACED-INDEX-OFFSET)
-  (if (ADJUSTABLE-ARRAY-P array)
-      (error "TODO")
+  (cond
+    ((and (ADJUSTABLE-ARRAY-P array) (VECTORP array)
+          (null (vector-offset array)) (null DISPLACED-TO))
+     (let* ((size (just-one (ensure-list new-dimensions)))
+            (old-pointer (vector-fp array))
+            (pointer (cond ((eq FILL-POINTER T) size)
+                           (FILL-POINTER)
+                           (old-pointer (min old-pointer size)))))
+       (unless (eq (ARRAY-ELEMENT-TYPE array) (UPGRADED-ARRAY-ELEMENT-TYPE ELEMENT-TYPE))
+         (ERROR 'TYPE-ERROR))
+       (when (and FILL-POINTER (null old-pointer))
+         (ERROR 'TYPE-ERROR))
+       (when (and pointer (not (and (integerp pointer) (<= 0 pointer size))))
+         (ERROR 'TYPE-ERROR))
+       (let ((adjusted (MAKE-ARRAY size (kw ELEMENT-TYPE) ELEMENT-TYPE
+                                   (kw ADJUSTABLE) T
+                                   (kw INITIAL-ELEMENT) INITIAL-ELEMENT
+                                   (kw INITIAL-CONTENTS) INITIAL-CONTENTS)))
+         (unless contents-supplied-p
+           (dotimes (index (min size (vector-size array)))
+             (ASET (AREF array index) adjusted index)))
+         (setf (vector-storage array) (vector-storage adjusted)
+               (vector-size array) size
+               (vector-fp array) pointer)
+         (cl:values array))))
+    ((ADJUSTABLE-ARRAY-P array)
+     (error "Unsupported adjustable array layout"))
+    (t
       (MAKE-ARRAY new-dimensions
 		  (kw ELEMENT-TYPE) ELEMENT-TYPE
 		  (kw INITIAL-ELEMENT) INITIAL-ELEMENT
 		  (kw INITIAL-CONTENTS) INITIAL-CONTENTS
 		  (kw FILL-POINTER) FILL-POINTER
 		  (kw DISPLACED-TO) DISPLACED-TO
-		  (kw DISPLACED-INDEX-OFFSET) DISPLACED-INDEX-OFFSET)))
+		  (kw DISPLACED-INDEX-OFFSET) DISPLACED-INDEX-OFFSET))))
 
 (defun ADJUSTABLE-ARRAY-P (array)
   (and (vectorp array)

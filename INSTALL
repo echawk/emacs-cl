@@ -1,6 +1,11 @@
 Running from a checkout
 -----------------------
 
+Initialize the pinned libraries and build the checkout.
+
+  git submodule update --init
+  make
+
 bin/emcl runs Emacs Common Lisp from the command line, much like sbcl:
 
   bin/emcl                              start a REPL
@@ -11,6 +16,9 @@ bin/emcl runs Emacs Common Lisp from the command line, much like sbcl:
 It uses the `emacs' on your PATH; set EMACS to use another one.  emcl can
 be symlinked into a directory on your PATH.
 
+Run `(require 'asdf)` at the Lisp prompt to load the ASDF distribution
+prepared by the build.
+
 Inside Emacs
 ------------
 
@@ -20,6 +28,3 @@ Testing
 -------
 
 Run "make check" (or lisp/test) to run the test suite.
-
-Note: byte-compiling the system ("make", i.e. M-x compile-cl) currently
-produces .elc files that fail to load; run from source until that's fixed.

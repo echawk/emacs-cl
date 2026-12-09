@@ -3,7 +3,11 @@ COMPILER ?= byte
 all check clean:
 	$(MAKE) -C lisp $@ COMPILER=$(COMPILER)
 
-.PHONY: check-ansi asdf-emcl
+ifneq ($(wildcard asdf/Makefile),)
+all: asdf-emcl
+endif
+
+.PHONY: all check clean check-ansi asdf-emcl
 check-ansi:
 	./bin/emcl-ansi $(ANSI_TEST_FILES)
 

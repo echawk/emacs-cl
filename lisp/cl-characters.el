@@ -83,7 +83,7 @@
 	 (n (cond
 	      ((cl:<= 48 code 57) (- code 48))
 	      ((cl:<= 65 code 90) (- code 65 -10))
-	      ((cl:<= 95 code 122) (- code 95 -10))
+	      ((cl:<= 97 code 122) (- code 97 -10))
 	      (t 99))))
     (if (< n radix) n nil)))
 
@@ -128,15 +128,15 @@
 
 (if use-character-type-p
     (defun CODE-CHAR (code)
-      (if (and (integerp code) (< code CHAR-CODE-LIMIT))
+      (if (and (integerp code) (<= 0 code) (< code CHAR-CODE-LIMIT))
 	  (int-char code)
 	  nil))
     (defun CODE-CHAR (code)
-      (if (and (integerp code) (< code CHAR-CODE-LIMIT))
+      (if (and (integerp code) (<= 0 code) (< code CHAR-CODE-LIMIT))
 	  (vector 'CHARACTER code)
 	  nil)))
 
-(DEFCONSTANT CHAR-CODE-LIMIT 256)
+(DEFCONSTANT CHAR-CODE-LIMIT (1+ (max-char)))
 
 (defun NAME-CHAR (name)
   (let ((string (STRING name)))

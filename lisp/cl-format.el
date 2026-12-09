@@ -202,7 +202,8 @@
   nil)
 
 (define-format-directive 73 (stream state atp colonp &OPTIONAL (n 0))	; ~I
-  (PPRINT-INDENT (if colonp (kw CURRENT) (kw BLOCK)) n))
+  (when (printing-p state)
+    (PPRINT-INDENT (if colonp (kw CURRENT) (kw BLOCK)) n stream)))
 
 (define-format-directive 47 (stream state atp colonp &REST args)	; ~/
   (when (printing-p state)

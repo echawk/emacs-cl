@@ -161,10 +161,14 @@
 
 (defconst fixnum-bits (1+ (round (log most-positive-fixnum 2))))
 
+(defconst native-bignum-arithmetic-p
+  (ignore-errors (> (1+ most-positive-fixnum) most-positive-fixnum)))
+
 (defun integer-truncate (x y)
   (cond
     ((and (integerp x) (integerp y))
-     (if (and (eql x MOST-NEGATIVE-FIXNUM) (eql y -1))
+     (if (and (not native-bignum-arithmetic-p)
+              (eql x MOST-NEGATIVE-FIXNUM) (eql y -1))
 	 (cl:values (vector 'BIGNUM MOST-NEGATIVE-FIXNUM 0) nil)
 	 (cl:values (/ x y) (not (zerop (% x y))))))
     ((and (INTEGERP x) (INTEGERP y))
@@ -386,10 +390,11 @@
 (defun binary* (x y)
   (cond
     ((and (integerp x) (integerp y))
-     (if (and (< x multiplication-limit)
-	      (> x (- multiplication-limit))
-	      (< y multiplication-limit)
-	      (> y (- multiplication-limit)))
+     (if (or native-bignum-arithmetic-p
+             (and (< x multiplication-limit)
+	          (> x (- multiplication-limit))
+	          (< y multiplication-limit)
+	          (> y (- multiplication-limit))))
 	 (* x y)
 	 (bignum* (vector 'BIGNUM x (if (minusp x) -1 0))
 		  (vector 'BIGNUM y (if (minusp y) -1 0)))))
@@ -574,7 +579,8 @@
   (if (null numbers)
       (cond
 	((or (integerp number) (floatp number))
-	 (if (eql number MOST-NEGATIVE-FIXNUM)
+	 (if (and (not native-bignum-arithmetic-p)
+                  (eql number MOST-NEGATIVE-FIXNUM))
 	     (vector 'BIGNUM number 0)
 	     (- number)))
 	((ratiop number)
@@ -594,19 +600,14 @@
 (defun cl:/ (number &rest numbers)
   (if (null numbers)
       (cond
-	((integerp number)
-	 (vector 'RATIO 1 number))
+	((INTEGERP number)
+	 (make-ratio 1 number))
 	((floatp number)
 	 (/ 1.0 number))
-	((bignump number)
-	 (vector 'RATIO 1 number))
 	((ratiop number)
 	 (make-ratio (DENOMINATOR number) (NUMERATOR number)))
 	((COMPLEXP number)
-	 (let* ((r (REALPART number))
-		(i (IMAGPART number))
-		(x (binary- (binary* r r) (binary* i i))))
-	   (COMPLEX (binary/ r x) (cl:- (binary/ i x)))))
+	 (binary/ 1 number))
 	(t
 	 (error "error")))
       (dolist (num numbers number)
@@ -910,7 +911,8 @@
     (type-error den 'INTEGER))
   (when (ZEROP den)
     (ERROR 'DIVISION-BY-ZERO))
-  (if (and (eq num MOST-NEGATIVE-FIXNUM) (eq den -1))
+  (if (and (not native-bignum-arithmetic-p)
+           (eq num MOST-NEGATIVE-FIXNUM) (eq den -1))
       (vector 'BIGNUM MOST-NEGATIVE-FIXNUM 0)
       (let* ((gcd (GCD num den))
 	     (num (integer-truncate num gcd))

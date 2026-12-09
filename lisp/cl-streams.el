@@ -248,7 +248,11 @@
 		  (when (eq DIRECTION (kw INPUT))
 		    (save-current-buffer
 		      (set-buffer buffer)
-		      (insert-file-contents-literally filespec)))
+                      (if (memq ELEMENT-TYPE '(CHARACTER BASE-CHAR STANDARD-CHAR))
+                          (let ((coding-system-for-read 'utf-8-unix))
+                            (insert-file-contents filespec))
+                        (set-buffer-multibyte nil)
+                        (insert-file-contents-literally filespec))))
 		  buffer)
    (kw position) 0
    (kw read-fn)
@@ -459,13 +463,16 @@
 	     (concat (STRING-STREAM-string stream)
 		     (list (el-char char)))))))
 
-(cl:defmacro WITH-INPUT-FROM-STRING ((var string &key INDEX START END)
-				     &body body)
-  ;; TODO: INDEX
-  (when (null START)
-    (setq START 0))
-  `(WITH-OPEN-STREAM (,var (MAKE-STRING-INPUT-STREAM ,string ,START ,END))
-     ,@body))
+(cl:defun expand-with-input-from-string (var string body &KEY (START 0) END INDEX)
+  (let ((body `(LOCALLY ,@body)))
+    `(WITH-OPEN-STREAM (,var (MAKE-STRING-INPUT-STREAM ,string ,START ,END))
+       ,(if INDEX
+            `(MULTIPLE-VALUE-PROG1 ,body
+               (SETQ ,INDEX (FILE-POSITION ,var)))
+          body))))
+
+(cl:defmacro WITH-INPUT-FROM-STRING ((var string &rest options) &body body)
+  (apply #'expand-with-input-from-string var string body options))
 
 (defmacro* WITH-OUTPUT-TO-STRING ((var &optional string) &body body)
   (if string
@@ -475,17 +482,17 @@
 	 ,@body
 	 (GET-OUTPUT-STREAM-STRING ,var))))
 
-(cl:defmacro WITH-OUTPUT-TO-STRING ((var &optional string &key ELEMENT-TYPE)
-				    &body body)
-  (when (null ELEMENT-TYPE)
-    (setq ELEMENT-TYPE '(QUOTE CHARACTER)))
+(cl:defun expand-with-output-to-string (var string body &KEY (ELEMENT-TYPE '(QUOTE CHARACTER)))
   (if string
       `(WITH-OPEN-STREAM (,var (make-fill-pointer-output-stream ,string))
-	 ,@body)
+	 (LOCALLY ,@body))
       `(WITH-OPEN-STREAM (,var (MAKE-STRING-OUTPUT-STREAM
 				,(kw ELEMENT-TYPE) ,ELEMENT-TYPE))
-	 ,@body
+	 (LOCALLY ,@body)
 	 (GET-OUTPUT-STREAM-STRING ,var))))
+
+(cl:defmacro WITH-OUTPUT-TO-STRING ((var &optional string &rest options) &body body)
+  (apply #'expand-with-output-to-string var string body options))
 
 (DEFVAR *DEBUG-IO* nil)
 (DEFVAR *ERROR-OUTPUT* nil)

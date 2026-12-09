@@ -179,11 +179,7 @@
 	(when (null (cdr e))
 	  (ERROR 'PROGRAM-ERROR))
 	(setq evar (second e))
-	(let ((x lambda-list))
-	  (while x
-	    (when (eq (cadr x) '&ENVIRONMENT)
-	      (setf (cdr x) (cdddr x)))
-	    (setq x (cdr x)))))
+	(setq lambda-list (append (cl-ldiff lambda-list e) (cddr e))))
       (MULTIPLE-VALUE-BIND (body decls doc) (parse-body forms t)
 	(MULTIPLE-VALUE-SETQ (body form)
 	  (if (eq type 'COMPILER-MACRO)

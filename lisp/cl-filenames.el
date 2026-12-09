@@ -336,18 +336,27 @@
       x))
 
 (defun translate-dir (source from to)
-  (cond
-    ((null to)
-     nil)
-    ((eq (first to) (kw WILD))
-     (let ((pos (position (kw WILD) from)))
-       (if pos
-	   (cons (nth pos source)
-		 (translate-dir (nthcdr (incf pos) source)
-				(nthcdr pos from) (rest to)))
-	   (ERROR 'ERROR))))
-    (t
-     (cons (first to) (translate-dir source from (rest to))))))
+  (let ((captures nil)
+        (translated nil))
+    (while (consp from)
+      (let ((component (pop from)))
+        (cond
+          ((eq component (kw WILD-INFERIORS))
+           (let ((matched nil))
+             (while (and source (not (directories-match-p source from)))
+               (push (pop source) matched))
+             (push (nreverse matched) captures)))
+          ((eq component (kw WILD))
+           (push (list (pop source)) captures))
+          (t (pop source)))))
+    (setq captures (nreverse captures))
+    (dolist (component to (nreverse translated))
+      (if (or (eq component (kw WILD)) (eq component (kw WILD-INFERIORS)))
+          (progn
+            (unless captures (ERROR 'ERROR))
+            (dolist (directory (pop captures))
+              (push directory translated)))
+        (push component translated)))))
 
 (defun TRANSLATE-PATHNAME (source from-wildcard to-wildcard)
   (let ((source (PATHNAME source))

@@ -19,7 +19,12 @@
      (not-implemented-error 'getenv))
  
    (defsetf getenv (x) (val)
-@@ -4740,7 +4741,8 @@
+@@ -2364,3 +2365,4 @@
+         #+sbcl (sb-ext:parse-native-namestring (sb-unix:posix-getcwd/))
+         #+xcl (extensions:current-directory)
++        #+emacs-cl (pathname el:|default-directory|)
+         (not-implemented-error 'getcwd)))
+@@ -4740,7 +4742,8 @@
                 (cond
                   (exit `(,exit :code code :abort (not finish-output)))
                   (quit `(,quit :unix-status code :recklessly-p (not finish-output)))))
@@ -29,7 +34,7 @@
      (not-implemented-error 'quit "(called with exit code ~S)" code))
  
    (defun die (code format &rest arguments)
-@@ -4899,7 +4901,8 @@
+@@ -4899,7 +4902,8 @@
      #+mkcl (loop :for i :from 0 :below (mkcl:argc) :collect (mkcl:argv i))
      #+sbcl sb-ext:*posix-argv*
      #+xcl system:*argv*
@@ -39,3 +44,25 @@
      (not-implemented-error 'raw-command-line-arguments))
  
    (defun command-line-arguments (&optional (arguments (raw-command-line-arguments)))
+@@ -13394,7 +13398,20 @@
+       :inherit-configuration
+       #+mkcl (:tree ,(translate-logical-pathname "SYS:"))
+       #+cmucl (:tree #p"modules:")
+-      #+scl (:tree #p"file://modules/")))
++      #+scl (:tree #p"file://modules/")
++      #+emacs-cl
++      ,@(loop :for directory :in '("contrib/"
++                                   "lib/acclimation/"
++                                   "lib/alexandria/"
++                                   "lib/common-macros/Code/"
++                                   "lib/common-macros/Common-macro-definitions/"
++                                   "lib/common-macros/Common-macro-definitions/Low/"
++                                   "lib/eclector/"
++                                   "lib/khazern/"
++                                   "lib/trinsic/"
++                                   "lib/trivial-package-locks/"
++                                   "lib/trivial-with-current-source-form/")
++              :collect `(:directory ,(merge-pathnames directory el:|emacs-cl-root-directory|)))))
+   (defun default-user-source-registry ()
+     `(:source-registry
+       (:tree (:home "common-lisp/"))

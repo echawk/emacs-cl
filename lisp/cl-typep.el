@@ -135,7 +135,7 @@
 (define-typep (object (SATISFIES fn) env :compound-only)
   (unless (symbolp fn)
     (type-error fn '(CONS (EQL SATISFIES) (CONS SYMBOL NULL))))
-  (funcall fn object))
+  (cl:values (FUNCALL fn object)))
 
 (define-typep (object (SIMPLE-ARRAY &optional (type star) (dims star)) env)
   (and (or (bit-vector-p object)

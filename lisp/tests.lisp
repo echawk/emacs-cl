@@ -132,9 +132,27 @@
   (1))
 
 (deftest "reading dotted lists"
-  (let ((x (read-from-string "(1 . 2)")))
-    (cons (car x) (cdr x)))
-  (1 . 2))
+  (list (read-from-string "(1 . 2)")
+        (read-from-string "(1 . #.(list 2 3) #| trailing comment |# )"))
+  ((1 . 2) (1 2 3)))
+
+(deftest "lowercase digits in nondecimal radices"
+  (list (digit-char-p #\a 16) (digit-char-p #\f 16)
+        (digit-char-p #\z 36) (digit-char-p #\_ 16))
+  (10 15 35 nil))
+
+(deftest "string input bounds, index, and values"
+  (let ((index nil))
+    (list (multiple-value-list
+           (with-input-from-string (input "x42y" :start 1 :end 3 :index index)
+             (values (read input) :second)))
+          index))
+  ((42 :second) 3))
+
+(deftest "string output element type keyword"
+  (with-output-to-string (output nil :element-type 'character)
+    (write-string "text" output))
+  "text")
 
 (deftest "binding global special variable"
   (progn
@@ -300,6 +318,16 @@
 (deftest "remove-if-not"
   (remove-if-not #'oddp '(1 2 3 4 5 6))
   (1 3 5))
+
+(deftest "remove-if sequence bounds, order, and element type"
+  (list (remove-if #'oddp #(1 3 4 5 7) :start 1 :end 4 :count 1 :from-end t)
+        (remove-if #'oddp '(1 3 4 5 7) :start 1 :end 4 :count 1)
+        (remove-if #'oddp #(1 3 4) :count 0)
+        (remove-if #'upper-case-p "aBcD")
+        (remove-if #'zerop #*1010)
+        (remove-if #'oddp #((1) (2) (3)) :key #'first)
+        (remove-if-not #'oddp #(1 2 3)))
+  (#(1 3 4 7) (1 4 5 7) #(1 3 4) "ac" #*11 #((2)) #(1 3)))
 
 (deftest "destructuring-bind"
   (list
@@ -496,6 +524,15 @@
     (rational 8.0e20)
     800000000000000000000))
 
+(deftest "exact reciprocals"
+  (let ((large 123456789123456789))
+    (list (/ 1) (/ -2) (/ #c(1 2))
+          (and (= (/ (complex 0 large)) (complex 0 (/ (- large)))) t)
+          (and (= (/ (complex 0 most-negative-fixnum))
+                  (complex 0 (/ (- most-negative-fixnum)))) t)
+          (handler-case (/ 0) (division-by-zero () :division-by-zero))))
+  (1 -1/2 #c(1/5 -2/5) t t :division-by-zero))
+
 (unless (el:|featurep| 'el:|xemacs|)
   (deftest "truncate"
     (truncate 5075863620026369.0)
@@ -555,13 +592,51 @@
   (length (make-array 3 :adjustable t))
   3)
 
+(deftest "adjustable vector preserves contents"
+  (let ((v (make-array 2 :adjustable t :initial-contents '(10 20))))
+    (list (eq v (adjust-array v 4 :initial-element 0))
+          (length v) (aref v 1) (aref v 3)
+          (eq v (adjust-array v 1)) (length v) (aref v 0)))
+  (#t 4 20 0 #t 1 10))
+
+(defgeneric precedence-example (left right)
+  (:argument-precedence-order right left))
+(defmethod precedence-example ((left string) right) :left)
+(defmethod precedence-example (left (right integer)) :right)
+
+(deftest "generic function argument precedence"
+  (unwind-protect
+      (list (precedence-example "text" 1)
+            (progn
+              (defgeneric precedence-example (left right)
+                (:argument-precedence-order left right))
+              (precedence-example "text" 1))
+            (handler-case
+                (eval '(defgeneric invalid-precedence (left right)
+                         (:argument-precedence-order right right)))
+              (program-error () :invalid)))
+    (defgeneric precedence-example (left right)
+      (:argument-precedence-order right left)))
+  (:right :left :invalid))
+
 (deftest "compile-file"
   (progn
     (with-open-file (f "temporary.lisp" :direction :output)
       (format f "(defun foo () #*11111111111010110101)~@
                  (defvar *bar* '#1=(1 . 1))~@
 		 (defun bar () (let ((*bar* t)) (foo)))~@
-		 (defvar *baz* #'foo)"))
+		 (defvar *baz* #'foo)~@
+                 (defun literal-in-loop ()~@
+                   (loop for (nil item) in '((:skip :item))~@
+                         collect '#:literal))~@
+                 (defvar *compiled-argument* :outside)~@
+                 (defun observe-compiled-argument () *compiled-argument*)~@
+                 (defun use-compiled-argument~@
+                     (value *compiled-argument*~@
+                      &optional (default (list value (observe-compiled-argument))))~@
+                   (list default value (observe-compiled-argument)))~@
+                 (macrolet ((small-type () '(quote (integer 1 4))))~@
+                   (deftype compiled-small () (small-type)))"))
     (let ((*compile-print* nil)
 	  (*compile-verbose* nil)
 	  (*load-print* nil)
@@ -570,8 +645,11 @@
       (load "temporary.elc")
       (bar))
     (mapc #'delete-file '("temporary.lisp" "temporary.elc"))
-    (foo))
-  #*11111111111010110101)
+    (let ((literal (first (literal-in-loop))))
+      (list (foo) (symbol-name literal) (symbol-package literal)
+            (use-compiled-argument :value :inside) (observe-compiled-argument)
+            (typep 3 'compiled-small) (typep 5 'compiled-small))))
+  (#*11111111111010110101 "LITERAL" nil ((:value :inside) :value :inside) :outside #t nil))
 
 (deftest "symbol-macrolet"
   (symbol-macrolet ((x y))
@@ -860,6 +938,10 @@
 (define-compiler-macro bar2 (&whole w x) `'(,x . ,w))
 (define-compiler-macro bar3 (&rest x) `',x)
 (define-compiler-macro (setf bar4) (&whole w) `',w)
+(defun leave-call (x) (1+ x))
+(define-compiler-macro leave-call (&whole form x)
+  (declare (ignore x))
+  form)
 
 (deftest "define-compiler-macro"
   (funcall (compile nil '(lambda ()
@@ -870,11 +952,13 @@
 			   (funcall 'bar2 42)
 			   (bar3 42)
 			   (funcall #'bar3 42)
-			   (funcall #'(setf bar4) 42)))))
+			   (funcall #'(setf bar4) 42)
+                           (leave-call 42)
+                           (funcall #'leave-call 42)))))
   ((bar1 42)		(funcall #'bar1 42)
    (42 bar2 42)		(42 funcall 'bar2 42)
    (42)			(42)
-   (funcall #'(setf bar4) 42)))
+   (funcall #'(setf bar4) 42) 43 43))
 
 (deftest "string-left-trim and string-right-trim"
   (list
@@ -914,9 +998,10 @@
       x))
   3)
 
-(deftest "leftmost duplicate keyword argument"
-  (funcall (lambda (&key value) value) :value 1 :value 2)
-  1)
+(deftest "keyword supplied flag and leftmost duplicate"
+  (flet ((probe (&key (value :default supplied)) (list value supplied)))
+    (list (probe :value 1 :value 2) (probe :value nil) (probe)))
+  ((1 t) (nil t) (:default nil)))
 
 (deftest "explicit pathname components override defaults"
   (let* ((defaults (make-pathname :directory '(:absolute "tmp")
@@ -967,6 +1052,22 @@
         (append result (list unbound)))))
   (30 20 40 #t))
 
+(defvar *default-test-count* 0)
+(defclass default-argument-base ()
+  ((item :initarg :item :reader default-item))
+  (:default-initargs :item (incf *default-test-count*)))
+(defclass default-argument-child (default-argument-base) ()
+  (:default-initargs :item :child))
+
+(deftest "class default initargs are lazy and inherited"
+  (let ((*default-test-count* 0))
+    (list *default-test-count*
+          (default-item (make-instance 'default-argument-base))
+          (default-item (make-instance 'default-argument-child))
+          (default-item (make-instance 'default-argument-base :item nil))
+          (default-item (make-instance 'default-argument-base))))
+  (0 1 :child nil 2))
+
 (defmethod eql-dispatch ((object symbol)) :symbol)
 (defmethod eql-dispatch ((object (eql :first))) (list :first (call-next-method)))
 (defmethod eql-dispatch ((object (eql :second))) :second)
@@ -978,6 +1079,38 @@
         (eql-dispatch :other)
         (length (compute-applicable-methods #'eql-dispatch '(:first))))
   (:symbol (:first :symbol) :second :symbol 2))
+
+(defgeneric combined-method (object)
+  (:method-combination nconc :most-specific-last))
+
+(defmethod combined-method nconc ((object t)) (list :general))
+(defmethod combined-method nconc ((object symbol)) (list :specific))
+(defmethod combined-method :around ((object symbol))
+  (cons :around (call-next-method)))
+
+(deftest "short method combination dispatch"
+  (list (combined-method 0) (combined-method :symbol))
+  ((:general) (:around :general :specific)))
+
+(defun ordinary-function-for-generic-test () :ordinary)
+
+(deftest "ensure-generic-function preserves ordinary functions"
+  (list (handler-case
+            (ensure-generic-function 'ordinary-function-for-generic-test)
+          (error () :rejected))
+        (ordinary-function-for-generic-test))
+  (:rejected :ordinary))
+
+(deftest "defclass preserves built-in classes"
+  (let ((before (find-class 'random-state)))
+    (list (handler-case (eval '(defclass random-state () ()))
+            (program-error () :rejected))
+          (eq before (find-class 'random-state))))
+  (:rejected #t))
+
+(deftest "pretty-printing directives on ordinary streams"
+  (format nil "before~3I~:@_after")
+  "beforeafter")
 
 (defmethod declared-method ((object symbol) &optional (offset 0) &key (delta 0))
   "Add DELTA and OFFSET."
@@ -1004,6 +1137,52 @@
     (list (gethash (list vector) table)
           (= (sxhash key) hash)))
   (42 #t))
+
+(deftest "equalp hash pathname keys"
+  (let ((table (make-hash-table :test 'equalp)))
+    (setf (gethash (pathname "/tmp/systems/") table) 42)
+    (gethash (pathname "/tmp/systems/") table))
+  42)
+
+(deftest "directory wildcard returns directories"
+  (let ((paths (directory (merge-pathnames "lib/*/" el:|emacs-cl-root-directory|))))
+    (and paths
+         (every (lambda (path) (null (pathname-name path))) paths)
+         t))
+  #t)
+
+(deftest "translate a subtree into an output cache"
+  (namestring
+   (translate-pathname #p"/project/lib/example.elc"
+                       #p"/**/*.*"
+                       #p"/cache/**/*.*"))
+  "/cache/project/lib/example.elc")
+
+(deftest "Unicode source and reader characters"
+  (list (read-from-string "\"février 日本語\"")
+        (char-code (code-char 26085)))
+  ("février 日本語" 26085))
+
+(deftest "coercion to a complex float type"
+  (let ((value (coerce 1 '(complex double-float))))
+    (list (typep value '(complex double-float))
+          (realpart value)
+          (imagpart value)))
+  (#t 1.0 0.0))
+
+(deftest "satisfies invokes a Lisp predicate"
+  (progn
+    (eval '(defun positive-even-p (value)
+             (and (plusp value) (evenp value))))
+    (list (typep 4 '(satisfies positive-even-p))
+          (typep -2 '(satisfies positive-even-p))))
+  (#t nil))
+
+(deftest "macrolet accepts a leading environment parameter"
+  (macrolet ((probe (&environment env)
+               (and (macro-function 'probe env) 42)))
+    (probe))
+  42)
 
 (deftest "restart unwinds before entering its clause"
   (handler-bind ((simple-error (lambda (condition) (use-value 41 condition))))

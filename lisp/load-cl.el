@@ -118,6 +118,30 @@ than shadowing them; USE-PACKAGE additionally exposes its extra exports."
   (load "cl-clos" nil t)
   (message "Loaded closette..."))
 
+(defconst emacs-cl-root-directory
+  (file-name-as-directory
+   (expand-file-name ".." (file-name-directory load-file-name))))
+
+(defun load-bootstrap-slot-macros ()
+  (let* ((directory (expand-file-name
+                     "lib/common-macros/Common-macro-definitions/Low"
+                     emacs-cl-root-directory))
+         (names '("WITH-ACCESSORS" "WITH-SLOTS"))
+         (files '("with-accessors.lisp" "with-slots.lisp")))
+    (unless (cl-every (lambda (file)
+                        (file-readable-p (expand-file-name file directory)))
+                      files)
+      (error "Initialize Common Macros with git submodule update --init lib/common-macros"))
+    (EVAL `(DEFPACKAGE "COMMON-MACRO-DEFINITIONS"
+             (,(keyword "USE") "COMMON-LISP")
+             (,(keyword "SHADOW") ,@names)))
+    (dolist (file files)
+      (LOAD (expand-file-name file directory)))
+    (dolist (name names)
+      (EVAL `(SETF (MACRO-FUNCTION (QUOTE ,(FIND-SYMBOL name "COMMON-LISP")))
+                   (MACRO-FUNCTION
+                    (QUOTE ,(FIND-SYMBOL name "COMMON-MACRO-DEFINITIONS"))))))))
+
 (defun load-cl ()
   (interactive)
   (let ((load-path (cons (file-name-directory load-file-name) load-path))
@@ -141,8 +165,7 @@ than shadowing them; USE-PACKAGE additionally exposes its extra exports."
 	    (mapc #'load-cl-file *cl-files*)
 	    (populate-packages)
 	    (load-closette (file-name-directory load-file-name))
-	    (LOAD (expand-file-name "sicl-slot-macros.lisp"
-	                            (file-name-directory load-file-name)))
+	    (load-bootstrap-slot-macros)
 	    (garbage-collect))
 	(when old-byte-compile-warn-obsolete
 	  (fset 'byte-compile-warn-obsolete old-byte-compile-warn-obsolete))

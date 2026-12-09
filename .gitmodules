@@ -4,3 +4,30 @@
 [submodule "asdf"]
 	path = asdf
 	url = https://gitlab.common-lisp.net/asdf/asdf.git
+[submodule "lib/common-macros"]
+	path = lib/common-macros
+	url = https://github.com/robert-strandh/Common-macros.git
+[submodule "lib/khazern"]
+	path = lib/khazern
+	url = https://github.com/s-expressionists/Khazern.git
+[submodule "lib/acclimation"]
+	path = lib/acclimation
+	url = https://github.com/robert-strandh/Acclimation.git
+[submodule "lib/trinsic"]
+	path = lib/trinsic
+	url = https://github.com/s-expressionists/Trinsic.git
+[submodule "lib/trivial-with-current-source-form"]
+	path = lib/trivial-with-current-source-form
+	url = https://github.com/scymtym/trivial-with-current-source-form.git
+[submodule "lib/closer-mop"]
+	path = lib/closer-mop
+	url = https://codeberg.org/pcostanza/closer-mop.git
+[submodule "lib/trivial-package-locks"]
+	path = lib/trivial-package-locks
+	url = https://github.com/yitzchak/trivial-package-locks.git
+[submodule "lib/eclector"]
+	path = lib/eclector
+	url = https://github.com/s-expressionists/Eclector.git
+[submodule "lib/alexandria"]
+	path = lib/alexandria
+	url = https://gitlab.common-lisp.net/alexandria/alexandria.git
