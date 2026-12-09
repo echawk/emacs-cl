@@ -636,7 +636,8 @@
                       &optional (default (list value (observe-compiled-argument))))~@
                    (list default value (observe-compiled-argument)))~@
                  (macrolet ((small-type () '(quote (integer 1 4))))~@
-                   (deftype compiled-small () (small-type)))"))
+                   (deftype compiled-small () (small-type)))~@
+                 (defmacro compiled-nested-key ((() &key value)) value)"))
     (let ((*compile-print* nil)
 	  (*compile-verbose* nil)
 	  (*load-print* nil)
@@ -648,8 +649,9 @@
     (let ((literal (first (literal-in-loop))))
       (list (foo) (symbol-name literal) (symbol-package literal)
             (use-compiled-argument :value :inside) (observe-compiled-argument)
-            (typep 3 'compiled-small) (typep 5 'compiled-small))))
-  (#*11111111111010110101 "LITERAL" nil ((:value :inside) :value :inside) :outside #t nil))
+            (typep 3 'compiled-small) (typep 5 'compiled-small)
+            (eval '(compiled-nested-key (() :value 42))))))
+  (#*11111111111010110101 "LITERAL" nil ((:value :inside) :value :inside) :outside #t nil 42))
 
 (deftest "symbol-macrolet"
   (symbol-macrolet ((x y))

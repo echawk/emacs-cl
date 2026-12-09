@@ -86,3 +86,8 @@ SICL library candidates
   hierarchy using the host's class and generic function machinery. Later
   phases supply target class identity, slot storage, funcallable instances,
   and generic function dispatch. [SICL bootstrap specification](https://metamodular.com/SICL/sicl-specification.pdf#page=108)
+  In emacs-cl, Closette can load Clostrophilia's package and instantiate
+  its `METAOBJECT` class. The upstream class hierarchy starts by defining
+  `COMMON-LISP:T` with the `BUILT-IN-CLASS` metaclass, which Closette does
+  not supply. A bootstrap needs a target class environment so it can
+  define that hierarchy while the host's classes remain available.
