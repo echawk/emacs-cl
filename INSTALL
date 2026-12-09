@@ -19,6 +19,10 @@ be symlinked into a directory on your PATH.
 Run `(require 'asdf)` at the Lisp prompt to load the ASDF distribution
 prepared by the build.
 
+Interactive sessions load `~/.emclrc` before processing `--load` and
+`--eval`. Pass `--no-userinit` to skip it. Scripts and non-interactive
+sessions load only the files you specify.
+
 Inside Emacs
 ------------
 

@@ -22,6 +22,7 @@ Options are processed left to right:
   --non-interactive   Exit after processing options instead of starting
                       a REPL; errors exit with status 1.
   --quit              Same as --non-interactive.
+  --no-userinit       Skip ~/.emclrc in an interactive session.
   --noinform          Don't print the startup banner.
   --version           Print the version and exit.
   --help              Print this message and exit.
@@ -32,6 +33,9 @@ Options are processed left to right:
 
 (defvar emcl--interactive t
   "When nil, an unhandled error exits with status 1.")
+
+(defvar emcl-user-init-file "~/.emclrc"
+  "Common Lisp file loaded when starting the interactive command-line REPL.")
 
 (defun emcl--die (format-string &rest args)
   (princ (concat "emcl: " (apply #'format format-string args) "\n")
@@ -165,6 +169,7 @@ Options are processed left to right:
     (pop args))
   (let ((actions nil)
 	(repl t)
+	(load-user-init t)
 	(banner t))
     (while args
       (let ((arg (pop args)))
@@ -189,6 +194,8 @@ Options are processed left to right:
 		 banner nil))
 	  ((member arg '("--non-interactive" "--quit"))
 	   (setq repl nil))
+	  ((equal arg "--no-userinit")
+	   (setq load-user-init nil))
 	  ((equal arg "--noinform")
 	   (setq banner nil))
 	  (t
@@ -197,6 +204,8 @@ Options are processed left to right:
     (emcl--load-system)
     (emcl--setup-streams)
     (setq *DEBUGGER-HOOK* #'emcl--debugger-hook)
+    (when (and repl load-user-init (file-exists-p emcl-user-init-file))
+      (emcl--protect (emcl--load-file emcl-user-init-file)))
     (dolist (action (nreverse actions))
       (emcl--protect
        (pcase (car action)
