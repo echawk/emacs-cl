@@ -100,6 +100,10 @@ SICL library candidates
   FORMAT. The `nontrivial-gray-streams` ASDF adapter and `CL` stream
   operations support the character-output protocol used by the printer
   stack. [SICL printer specification](https://metamodular.com/SICL/sicl-specification.pdf#page=20)
+* Quaviver supplies float parsing and printing. The ASDF adapter uses
+  Emacs's binary64 representation. Finite numbers, subnormals, and
+  signed zero round-trip through the host interface. NaNs use a canonical
+  payload. [Quaviver](https://github.com/s-expressionists/Quaviver)
 * [Clostrophilia](https://github.com/robert-strandh/Clostrophilia) and
   [SICL's CLOS and New-boot code](https://github.com/robert-strandh/SICL/tree/master/Code)
   are the CLOS migration candidates. SICL first loads the MOP class

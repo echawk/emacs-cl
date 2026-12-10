@@ -1012,7 +1012,7 @@
 
 (defun INTEGER-LENGTH (num)
   (when (MINUSP num)
-    (setq num (cl:- num)))
+    (setq num (LOGNOT num)))
   (cond
     ((eq num 0)		0)
     ((integerp num)	(1+ (logb num)))
@@ -1259,23 +1259,20 @@
 
 
 (defun LOGBITP (index integer)
-  (unless (integerp index)
-    (error "TODO"))
-  (when (minusp index)
+  (unless (and (INTEGERP index) (not (MINUSP index)))
     (type-error index '(INTEGER 0 *)))
+  (unless (INTEGERP integer)
+    (type-error integer 'INTEGER))
   (cond
+    ((bignump index) (MINUSP integer))
     ((integerp integer)
-     (if (>= index fixnum-bits)
-	 (minusp integer)
-	 (not (zerop (logand integer (ash 1 index))))))
-    ((bignump integer)
+     (not (zerop (logand 1 (ash integer (- index))))))
+    (t
      (if (>= index (* fixnum-bits (1- (length integer))))
 	 (MINUSP integer)
 	 (let ((i (1+ (/ index fixnum-bits)))
 	       (j (% index fixnum-bits)))
-	   (not (zerop (logand (aref integer i) (ash 1 j)))))))
-    (t
-     (type-error integer 'INTEGER))))
+	   (not (zerop (logand (aref integer i) (ash 1 j)))))))))
 
 (defconst max-rationalize-denominator (exact-expt 2 52))
 

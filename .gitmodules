@@ -40,3 +40,6 @@
 [submodule "lib/ecclesia"]
 	path = lib/ecclesia
 	url = https://github.com/s-expressionists/Ecclesia.git
+[submodule "lib/quaviver"]
+	path = lib/quaviver
+	url = https://github.com/s-expressionists/Quaviver.git

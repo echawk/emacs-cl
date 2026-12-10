@@ -1337,6 +1337,12 @@
         (eq (find-class 'single-float) (find-class 'double-float)))
   ((6755399441055744 -52 -1) (1 -1074 1) 1 -1.0d0 #t #t))
 
+(deftest "bit tests cover binary64 sign bits and large indices"
+  (list (logbitp 63 (ash 1 63)) (logbitp 64 (ash 1 63))
+        (logbitp (ash 1 100) -1) (logbitp (ash 1 100) 1)
+        (integer-length -1) (integer-length -4))
+  (#t nil #t nil 0 2))
+
 (load (merge-pathnames "contrib/gray-streams-emcl.lisp" el:|emacs-cl-root-directory|))
 
 (defclass gray-output-test (ngray:fundamental-character-output-stream)
