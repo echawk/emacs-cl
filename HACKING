@@ -107,7 +107,10 @@ SICL library candidates
   and generic function dispatch. [SICL bootstrap specification](https://metamodular.com/SICL/sicl-specification.pdf#page=108)
   In emacs-cl, Closette can load Clostrophilia's package, metaobject,
   specializer, and slot-definition classes. Its direct slot-definition
-  readers work on an instance created by Closette. The upstream class
+  readers work on an instance created by Closette. With Ecclesia loaded,
+  Clostrophilia's method-group parser and discriminator can generate a
+  long-form method-combination expansion. Effective method dispatch
+  still needs to be connected to that expansion. The upstream class
   hierarchy starts by defining `COMMON-LISP:T` with the `BUILT-IN-CLASS`
   metaclass, which Closette does not supply. A bootstrap needs a target
   class environment so it can define that hierarchy while the host's
