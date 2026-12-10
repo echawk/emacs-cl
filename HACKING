@@ -72,6 +72,10 @@ SICL library candidates
   compiles these macros directly from `Common-macro-definitions/Low`.
   The full extrinsic system needs Ecclesia, package-local nicknames,
   and a client protocol.
+* Ecclesia provides list, declaration, and lambda-list parsing. Its
+  compiled library is usable with Acclimation and is registered as the
+  `ecclesia` ASDF system. Common Macros and Clostrophilia's method
+  combination system use its parsing routines. [Ecclesia](https://github.com/s-expressionists/Ecclesia)
 * Eclector supplies a reader and readtable in separate packages. Its
   submodule uses Alexandria, Acclimation, and the Closer to MOP adapter.
   Reader clients can use `eclector.reader:read-from-string` to exercise

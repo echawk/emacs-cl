@@ -37,3 +37,6 @@
 [submodule "lib/constrictor"]
 	path = lib/constrictor
 	url = https://github.com/s-expressionists/Constrictor.git
+[submodule "lib/ecclesia"]
+	path = lib/ecclesia
+	url = https://github.com/s-expressionists/Ecclesia.git
