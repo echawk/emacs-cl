@@ -17,6 +17,32 @@
   read-fn
   write-fn)
 
+(defalias 'native-stream-p (symbol-function 'STREAMP))
+(defalias 'native-stream-element-type (symbol-function 'STREAM-ELEMENT-TYPE))
+
+(defvar *gray-output-stream-class* nil)
+
+(defun gray-output-stream-p (stream)
+  (and *gray-output-stream-class*
+       (clos-instance-p stream)
+       (clos-typep stream *gray-output-stream-class*)))
+
+(defun gray-stream-call (name stream &rest arguments)
+  (apply #'FUNCALL (FIND-SYMBOL name "NONTRIVIAL-GRAY-STREAMS") stream arguments))
+
+(defun gray-output-call (name stream &rest arguments)
+  (unless (OPEN-STREAM-P stream)
+    (stream-error stream))
+  (apply #'gray-stream-call name stream arguments))
+
+(defun STREAMP (stream)
+  (if (gray-output-stream-p stream) T (native-stream-p stream)))
+
+(defun STREAM-ELEMENT-TYPE (stream)
+  (if (gray-output-stream-p stream)
+      (gray-stream-call "STREAM-ELEMENT-TYPE" stream)
+    (native-stream-element-type stream)))
+
 (defmacro defstream (name &rest slots)
   `(DEFSTRUCT (,name (:include STREAM)
 	             (:predicate nil)
@@ -45,49 +71,43 @@
 (defun input-stream (designator)
   (case designator
     ((nil)	*STANDARD-INPUT*)
-    ((t)	*TERMINAL-IO*)
+    ((T t)	*TERMINAL-IO*)
     (t		designator)))
 
 (defun output-stream (designator)
   (case designator
     ((nil)	*STANDARD-OUTPUT*)
-    ((t)	*TERMINAL-IO*)
+    ((T t)	*TERMINAL-IO*)
     (t		designator)))
 
 (defun INPUT-STREAM-P (stream)
-  (let ((direction (STREAM-direction stream)))
-    (or (eq direction (kw INPUT))
-	(eq direction (kw IO)))))
+  (unless (gray-output-stream-p stream)
+    (let ((direction (STREAM-direction stream)))
+      (or (eq direction (kw INPUT))
+	  (eq direction (kw IO))))))
 
 (defun OUTPUT-STREAM-P (stream)
-  (let ((direction (STREAM-direction stream)))
-    (or (eq direction (kw OUTPUT))
-	(eq direction (kw IO)))))
+  (or (gray-output-stream-p stream)
+      (let ((direction (STREAM-direction stream)))
+        (or (eq direction (kw OUTPUT))
+	    (eq direction (kw IO))))))
 
 (defun INTERACTIVE-STREAM-P (stream)
-  (ecase (TYPE-OF stream)
-    (STREAM			T)
-    (BROADCAST-STREAM		nil)
-    (CONCATENATED-STREAM	nil)
-    (ECHO-STREAM		(INTERACTIVE-STREAM-P
-				 (ECHO-STREAM-INPUT-STREAM stream)))
-    (FILE-STREAM		nil)
-    (STRING-STREAM		nil)
-    (SYNONYM-STREAM		(INTERACTIVE-STREAM-P
-				 (symbol-value
-				  (SYNONYM-STREAM-SYMBOL stream))))
-    (TWO-WAY-STREAM		(and
-				 (INTERACTIVE-STREAM-P
-				  (TWO-WAY-STREAM-INPUT-STREAM stream))
-				 (INTERACTIVE-STREAM-P
-				  (TWO-WAY-STREAM-OUTPUT-STREAM stream))))))
+  (unless (gray-output-stream-p stream)
+    (ecase (TYPE-OF stream)
+      (STREAM T)
+      ((BROADCAST-STREAM CONCATENATED-STREAM FILE-STREAM STRING-STREAM) nil)
+      (ECHO-STREAM (INTERACTIVE-STREAM-P (ECHO-STREAM-INPUT-STREAM stream)))
+      (SYNONYM-STREAM
+       (INTERACTIVE-STREAM-P (symbol-value (SYNONYM-STREAM-SYMBOL stream))))
+      (TWO-WAY-STREAM
+       (and (INTERACTIVE-STREAM-P (TWO-WAY-STREAM-INPUT-STREAM stream))
+            (INTERACTIVE-STREAM-P (TWO-WAY-STREAM-OUTPUT-STREAM stream)))))))
 
 (defun OPEN-STREAM-P (stream)
-  (STREAM-openp stream))
-
-;;; STREAM-ELEMENT-TYPE defined by defstruct.
-
-;;; STREAMP defined by defstruct.
+  (if (gray-output-stream-p stream)
+      (gray-stream-call "STREAM-OPEN-P" stream)
+    (STREAM-openp stream)))
 
 (defun READ-BYTE (&rest args)
   (CHAR-CODE (apply #'READ-CHAR args)))
@@ -111,6 +131,8 @@
 (defun* READ-CHAR (&optional stream-designator (eof-error-p T)
 			     eof-value recursive-p)
   (let ((stream (input-stream stream-designator)))
+    (when (gray-output-stream-p stream)
+      (stream-error stream))
     (when (STREAM-unread-buffer stream)
       (return-from READ-CHAR (pop (STREAM-unread-buffer stream))))
     (let* ((fn (STREAM-read-fn stream))
@@ -136,16 +158,21 @@
 
 (cl:defun TERPRI (&OPTIONAL stream-designator)
   (let ((stream (output-stream stream-designator)))
-    (WRITE-CHAR (ch 10) stream))
+    (if (gray-output-stream-p stream)
+        (gray-output-call "STREAM-TERPRI" stream)
+      (WRITE-CHAR (ch 10) stream)))
   nil)
 
 (cl:defun FRESH-LINE (&OPTIONAL stream-designator)
   (let ((stream (output-stream stream-designator)))
-    (unless (if (bufferp (STREAM-content stream))
-		(with-current-buffer (STREAM-content stream)
-		  (eql (char-before (point)) (ch 10)))
-		(STREAM-fresh-line-p stream))
-      (TERPRI stream))))
+    (if (gray-output-stream-p stream)
+        (gray-output-call "STREAM-FRESH-LINE" stream)
+      (unless (if (bufferp (STREAM-content stream))
+	          (with-current-buffer (STREAM-content stream)
+	            (or (bobp) (eql (char-before (point)) (ch 10))))
+	          (STREAM-fresh-line-p stream))
+        (TERPRI stream)
+        T))))
 
 (cl:defun UNREAD-CHAR (char &OPTIONAL stream-designator)
   (let ((stream (input-stream stream-designator)))
@@ -155,12 +182,14 @@
 	(push char (STREAM-unread-buffer stream)))))
 
 (cl:defun WRITE-CHAR (char &OPTIONAL stream-designator)
-  (let* ((stream (output-stream stream-designator))
-	 (fn (STREAM-write-fn stream)))
-    (unless fn
-      (stream-error stream))
-    (funcall fn char stream)
-    (setf (STREAM-fresh-line-p stream) (ch= char 10))
+  (let ((stream (output-stream stream-designator)))
+    (if (gray-output-stream-p stream)
+        (gray-output-call "STREAM-WRITE-CHAR" stream char)
+      (let ((fn (STREAM-write-fn stream)))
+        (unless fn
+          (stream-error stream))
+        (funcall fn char stream)
+        (setf (STREAM-fresh-line-p stream) (ch= char 10))))
     char))
 
 (cl:defun READ-LINE (&OPTIONAL stream-designator (eof-error-p T)
@@ -179,12 +208,14 @@
 	 (setq line (concat line (list (CHAR-CODE char)))))))))
 
 (cl:defun WRITE-STRING (string &OPTIONAL stream-designator &KEY (START 0) END)
-  (unless END
-    (setq END (LENGTH string)))
-  (do ((stream (output-stream stream-designator))
-       (i START (1+ i)))
-      ((>= i END) string)
-    (WRITE-CHAR (CHAR string i) stream)))
+  (let ((stream (output-stream stream-designator))
+        (end (or END (LENGTH string))))
+    (if (gray-output-stream-p stream)
+        (gray-output-call "STREAM-WRITE-STRING" stream string START end)
+      (do ((i START (1+ i)))
+          ((>= i end))
+        (WRITE-CHAR (CHAR string i) stream))))
+  string)
 
 (cl:defun WRITE-LINE (string &OPTIONAL stream-designator &KEY (START 0) END)
   (let ((stream (output-stream stream-designator)))
@@ -281,6 +312,8 @@
 
 (cl:defun CLOSE (stream &KEY ABORT)
   (cond
+    ((gray-output-stream-p stream)
+     (gray-stream-call "STREAM-CLOSE" stream (kw ABORT) ABORT))
     ((STREAM-openp stream)
      (when (and (TYPEP stream 'FILE-STREAM)
 		(OUTPUT-STREAM-P stream))
@@ -322,15 +355,21 @@
 
 (defun FINISH-OUTPUT (&optional stream-designator)
   (let ((stream (output-stream stream-designator)))
-    nil))
+    (when (gray-output-stream-p stream)
+      (gray-stream-call "STREAM-FINISH-OUTPUT" stream)))
+  nil)
 
 (defun FORCE-OUTPUT (&optional stream-designator)
   (let ((stream (output-stream stream-designator)))
-    nil))
+    (when (gray-output-stream-p stream)
+      (gray-stream-call "STREAM-FORCE-OUTPUT" stream)))
+  nil)
 
 (defun CLEAR-OUTPUT (&optional stream-designator)
   (let ((stream (output-stream stream-designator)))
-    nil))
+    (when (gray-output-stream-p stream)
+      (gray-stream-call "STREAM-CLEAR-OUTPUT" stream)))
+  nil)
 
 (defun Y-OR-N-P (&optional format &rest args)
   (when format
@@ -437,7 +476,8 @@
   (let ((contents (STRING-STREAM-string stream)))
     (if (listp contents)
         (prog1 (concat (nreverse contents))
-          (setf (STRING-STREAM-string stream) nil))
+          (setf (STRING-STREAM-string stream) nil
+                (STREAM-fresh-line-p stream) T))
       contents)))
 
 (cl:defun MAKE-STRING-INPUT-STREAM (string &OPTIONAL (start 0) end)
@@ -460,6 +500,7 @@
 (cl:defun MAKE-STRING-OUTPUT-STREAM (&KEY (ELEMENT-TYPE 'CHARACTER))
   (mk-STRING-STREAM
    (kw direction) (kw OUTPUT)
+   (kw fresh-line-p) T
    (kw write-fn)
      (lambda (char stream)
        (setf (STRING-STREAM-string stream)

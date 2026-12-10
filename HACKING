@@ -97,8 +97,9 @@ SICL library candidates
   Ctype's `BASIC` long-form method combination still needs support.
   [Ctype reference manual](https://quickref.common-lisp.net/ctype.html)
 * Incless, Inravina, and Invistra provide printing, pretty printing, and
-  FORMAT. The full stack needs Gray streams and host floating-point support
-  for Quaviver. [SICL printer specification](https://metamodular.com/SICL/sicl-specification.pdf#page=20)
+  FORMAT. The `nontrivial-gray-streams` ASDF adapter and `CL` stream
+  operations support the character-output protocol used by the printer
+  stack. [SICL printer specification](https://metamodular.com/SICL/sicl-specification.pdf#page=20)
 * [Clostrophilia](https://github.com/robert-strandh/Clostrophilia) and
   [SICL's CLOS and New-boot code](https://github.com/robert-strandh/SICL/tree/master/Code)
   are the CLOS migration candidates. SICL first loads the MOP class

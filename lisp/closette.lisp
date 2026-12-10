@@ -1658,6 +1658,8 @@
 (defclass integer (rational) ())
 (defclass ratio (rational) ())
 (defclass float (real) ())
+(dolist (name '(short-float single-float double-float long-float))
+  (setf (find-class name) (find-class 'float)))
 (defclass random-state (t) ())
 (defclass structure-object (t) ())
 (defclass logical-pathname (pathname) ())

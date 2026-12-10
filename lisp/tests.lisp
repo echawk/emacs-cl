@@ -1316,6 +1316,37 @@
         (typep "xy" '(simple-string 2)))
   (#t nil #t))
 
+(deftest "binary64 float decomposition and limits"
+  (list (multiple-value-list (integer-decode-float -1.5d0))
+        (multiple-value-list (integer-decode-float least-positive-double-float))
+        (float-precision least-positive-double-float)
+        (float-sign (scale-float -1.0d0 -2000))
+        (= (scale-float 1.0d0 -1022) least-positive-normalized-double-float)
+        (eq (find-class 'single-float) (find-class 'double-float)))
+  ((6755399441055744 -52 -1) (1 -1074 1) 1 -1.0d0 #t #t))
+
+(load (merge-pathnames "contrib/gray-streams-emcl.lisp" el:|emacs-cl-root-directory|))
+
+(defclass gray-output-test (ngray:fundamental-character-output-stream)
+  ((target :initarg :target :reader gray-output-test-target)))
+
+(defmethod ngray:stream-write-char ((stream gray-output-test) character)
+  (write-char character (gray-output-test-target stream)))
+
+(deftest "standard operations support Gray character output"
+  (let* ((target (make-string-output-stream))
+         (stream (make-instance 'gray-output-test :target target)))
+    (write-string "abcde" stream :start 1 :end 3)
+    (assert (fresh-line stream))
+    (format stream "~A" :done)
+    (list (streamp stream) (output-stream-p stream) (input-stream-p stream)
+          (stream-element-type stream) (get-output-stream-string target)
+          (close stream) (open-stream-p stream)
+          (handler-case (write-char #\a stream)
+            (stream-error () :closed))))
+  (#t #t nil character "bc
+DONE" #t nil :closed))
+
 (format t "~&~@
   All tests completed.~@
   ~@
