@@ -196,7 +196,7 @@
 (defun std-allocate-instance (class)
   (allocate-std-instance
     class
-    (allocate-slot-storage (count-if #'instance-slot-p (class-slots class))
+    (allocate-slot-storage (car (class-slot-layout class))
                            secret-unbound-value)))
 
 ;;; Simple vectors are used for slot storage.
@@ -213,18 +213,27 @@
 (defvar the-slots-of-standard-class) ;standard-class's class-slots
 (defvar the-class-standard-class)    ;standard-class's class metaobject
 
+(defvar *class-slot-layouts*
+  (el:|make-hash-table| 'el:|:test| 'el:|eq| 'el:|:weakness| 'el:|key|))
+
+(defun class-slot-layout (class)
+  (or (el:|gethash| class *class-slot-layouts*)
+      (let ((locations (el:|make-hash-table| 'el:|:test| 'el:|eq|))
+            (size 0))
+        (dolist (slot (class-slots class))
+          (el:|puthash| (slot-definition-name slot)
+                        (if (instance-slot-p slot)
+                            (prog1 size (incf size))
+                            (getf slot :shared-cell))
+                        locations))
+        (el:|puthash| class (cons size locations) *class-slot-layouts*))))
+
 (defun slot-location (class slot-name)
   (if (and (eq slot-name 'effective-slots)
            (eq class the-class-standard-class))
       (position 'effective-slots the-slots-of-standard-class
                :key #'slot-definition-name)
-      (let ((slot (find slot-name
-                        (class-slots class)
-                        :key #'slot-definition-name)))
-        (when slot
-            (or (getf slot :shared-cell)
-                (position slot (remove-if-not #'instance-slot-p
-                                              (class-slots class))))))))
+      (el:|gethash| slot-name (cdr (class-slot-layout class)))))
 
 (defun slot-contents (slots location)
   (if (consp location)
@@ -418,7 +427,8 @@
 (defun class-slots (class)
   (slot-value class 'effective-slots))
 (defun (setf class-slots) (new-value class)
-  (setf (slot-value class 'effective-slots) new-value))
+  (prog1 (setf (slot-value class 'effective-slots) new-value)
+    (el:|remhash| class *class-slot-layouts*)))
 
 (defun class-direct-subclasses (class)
   (slot-value class 'direct-subclasses))
@@ -1141,11 +1151,10 @@
 
 ;;; Several tedious functions for analyzing lambda lists
 
-(defun required-portion (gf args)
-  (let ((number-required (length (gf-required-arglist gf))))
-    (when (< (length args) number-required)
-      (error "Too few arguments to generic function ~S." gf))
-    (subseq args 0 number-required)))
+(defun required-portion (gf args &optional (number-required (length (gf-required-arglist gf))))
+  (when (< (length args) number-required)
+    (error "Too few arguments to generic function ~S." gf))
+  (subseq args 0 number-required))
 
 (defun gf-required-arglist (gf)
   (let ((plist
@@ -1340,8 +1349,8 @@
 
 ;;; compute-discriminating-function
 
-(defun eql-dispatch-tables (gf)
-  (let ((tables (make-list (length (gf-required-arglist gf))))
+(defun eql-dispatch-tables (gf number-required)
+  (let ((tables (make-list number-required))
         (has-eql-specializer nil))
     (dolist (method (generic-function-methods gf))
       (mapl (lambda (positions specializers)
@@ -1365,11 +1374,14 @@
           arguments tables))
 
 (defun std-compute-discriminating-function (gf)
-  (let ((effective-methods (classes-to-emf-table gf)))
-    (setf (gethash :eql-dispatch-tables effective-methods) (eql-dispatch-tables gf))
+  (let ((effective-methods (classes-to-emf-table gf))
+        (number-required (length (gf-required-arglist gf))))
+    (setf (gethash :dispatch-layout effective-methods)
+          (cons number-required (eql-dispatch-tables gf number-required)))
     #'(lambda (&rest args)
-        (let* ((eql-tables (gethash :eql-dispatch-tables effective-methods))
-               (required (required-portion gf args))
+        (let* ((layout (gethash :dispatch-layout effective-methods))
+               (eql-tables (cdr layout))
+               (required (required-portion gf args (car layout)))
                (key (if eql-tables
                         (eql-dispatch-key required eql-tables)
                         (mapcar #'class-of required)))

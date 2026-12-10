@@ -361,7 +361,7 @@
   (unless env
     (setq env *global-environment*))
   (values
-   (let ((info (assoc fn (aref env 4))))
+   (let ((info (local-function-binding fn env)))
      (if info
 	 (cdr info)
 	 (cond

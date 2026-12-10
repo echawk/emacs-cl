@@ -26,16 +26,17 @@
 (defun lexical-function (name env)
   nil)
 
+(defun local-function-binding (name env)
+  (when env
+    (assoc name (aref env 4))))
+
 (defun MACRO-FUNCTION (name &optional env)
-  (when (null env)
-    (setq env *global-environment*))
-  (if (and env (fboundp 'function-information))
-      (multiple-value-bind (type localp decl) (function-information name env)
-	(when (eq type :macro)
-	  (if localp
-	      (lexical-function name env)
-	      (gethash name *macro-functions*))))
-      (gethash name *macro-functions*)))
+  (let* ((environment (or env *global-environment*))
+         (local (local-function-binding name environment)))
+    (if local
+        (when (eq (cdr local) :macro)
+          (lexical-function name environment))
+      (gethash name *macro-functions*))))
 
 (defsetf MACRO-FUNCTION (name &optional env) (fn)
   `(if (null ,env)

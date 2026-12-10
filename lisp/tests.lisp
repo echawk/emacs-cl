@@ -1180,6 +1180,25 @@
             (eql-cache-test :other) (eql-cache-test :special))))
   (:old :new :default :new))
 
+(defclass slot-layout-test ()
+  ((first :initarg :first)
+   (second :initarg :second)))
+
+(deftest "class finalization recalculates slot storage"
+  (let* ((class (find-class 'slot-layout-test))
+         (slots (closette:class-direct-slots class))
+         (before (closette::slot-location class 'first)))
+    (unwind-protect
+         (progn
+           (setf (closette:class-direct-slots class) (reverse slots))
+           (closette:finalize-inheritance class)
+           (let ((instance (make-instance class :first :left :second :right)))
+             (list (/= before (closette::slot-location class 'first))
+                   (slot-value instance 'first) (slot-value instance 'second))))
+      (setf (closette:class-direct-slots class) slots)
+      (closette:finalize-inheritance class)))
+  (#t :left :right))
+
 (defgeneric combined-method (object)
   (:method-combination nconc :most-specific-last))
 
