@@ -382,7 +382,7 @@
 ;;;
 
 (defparameter the-defclass-standard-class  ;standard-class's defclass form
- '(defclass standard-class ()
+ '(defclass standard-class (class)
       ((name :initarg :name)              ; :accessor class-name
        (direct-superclasses               ; :accessor class-direct-superclasses
         :initarg :direct-superclasses) 
@@ -1618,14 +1618,17 @@
     (setf (class-slots class) ())
     class))
 ;; (It's now okay to define subclasses of t.)
-;; 6. Create the other superclass of standard-class (i.e., standard-object).
+;; 6. Create the superclasses of standard-class.
 (defclass standard-object (t) ())
+(defclass class (standard-object) ())
 ;; 7. Define the full-blown version of standard-class.
 (setq the-class-standard-class (eval the-defclass-standard-class))
-;; 8. Replace all (3) existing pointers to the skeleton with real one.
+;; 8. Replace the existing pointers to the skeleton with the real class.
 (setf (std-instance-class (find-class 't)) 
       the-class-standard-class)
 (setf (std-instance-class (find-class 'standard-object)) 
+      the-class-standard-class)
+(setf (std-instance-class (find-class 'class))
       the-class-standard-class)
 (setf (std-instance-class the-class-standard-class) 
       the-class-standard-class)

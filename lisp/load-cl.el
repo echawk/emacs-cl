@@ -142,6 +142,24 @@ than shadowing them; USE-PACKAGE additionally exposes its extra exports."
                    (MACRO-FUNCTION
                     (QUOTE ,(FIND-SYMBOL name "COMMON-MACRO-DEFINITIONS"))))))))
 
+(defun load-bootstrap-cons-functions ()
+  (let ((directory (expand-file-name "lib/constrictor/Code/"
+                                     emacs-cl-root-directory))
+        (names '("COPY-TREE" "LIST-LENGTH" "NRECONC")))
+    (unless (file-readable-p (expand-file-name "list-length.lisp" directory))
+      (error "Initialize Constrictor with git submodule update --init lib/constrictor"))
+    (EVAL `(DEFPACKAGE "CONSTRICTOR"
+             (,(keyword "USE") "COMMON-LISP")
+             (,(keyword "SHADOW") ,@names)
+             (,(keyword "EXPORT") ,@names)))
+    (dolist (name names)
+      (LOAD (expand-file-name (concat (downcase name) ".lisp") directory)))
+    (dolist (name names)
+      (let ((source (FIND-SYMBOL name "CONSTRICTOR"))
+            (target (FIND-SYMBOL name "COMMON-LISP")))
+        (COMPILE source)
+        (fset target (FDEFINITION source))))))
+
 (defun load-cl ()
   (interactive)
   (let ((load-path (cons (file-name-directory load-file-name) load-path))
@@ -166,6 +184,7 @@ than shadowing them; USE-PACKAGE additionally exposes its extra exports."
 	    (populate-packages)
 	    (load-closette (file-name-directory load-file-name))
 	    (load-bootstrap-slot-macros)
+	    (load-bootstrap-cons-functions)
 	    (garbage-collect))
 	(when old-byte-compile-warn-obsolete
 	  (fset 'byte-compile-warn-obsolete old-byte-compile-warn-obsolete))

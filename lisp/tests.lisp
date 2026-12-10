@@ -163,6 +163,14 @@
       (list first empty (get-output-stream-string output))))
   ("héλ" "" "again"))
 
+(deftest "standard cons functions use Constrictor after bootstrap"
+  (list (eq #'cl:copy-tree #'constrictor:copy-tree)
+        (eq #'cl:list-length #'constrictor:list-length)
+        (eq #'cl:nreconc #'constrictor:nreconc)
+        (handler-case (list-length '(a . b))
+          (type-error () :dotted)))
+  (#t #t #t :dotted))
+
 (deftest "binding global special variable"
   (progn
     (makunbound '*foo*)
@@ -982,6 +990,18 @@
                               (list (funcall outer) (funcall inner)))))))
     (funcall fn :outer))
   (:outer :inner))
+
+(defgeneric describe-test-class (object))
+(defmethod describe-test-class ((object class))
+  (class-name object))
+
+(deftest "class metaobjects support class specialization"
+  (let ((class (find-class 'standard-class)))
+    (list (typep class (find-class 'class))
+          (subtypep 'standard-class 'class)
+          (describe-test-class class)
+          (eq (class-of (find-class 'class)) class)))
+  (#t #t standard-class #t))
 
 (defmacro foo1 (&whole w) (cdr w))
 (defmacro foo2 (&whole w x) `(cons ',x ',w))

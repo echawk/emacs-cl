@@ -44,7 +44,7 @@
      (not-implemented-error 'raw-command-line-arguments))
  
    (defun command-line-arguments (&optional (arguments (raw-command-line-arguments)))
-@@ -13394,7 +13398,21 @@
+@@ -13394,7 +13398,22 @@
        :inherit-configuration
        #+mkcl (:tree ,(translate-logical-pathname "SYS:"))
        #+cmucl (:tree #p"modules:")
@@ -58,6 +58,7 @@
 +                                   "lib/common-macros/Common-macro-definitions/"
 +                                   "lib/common-macros/Common-macro-definitions/Low/"
 +                                   "lib/concrete-syntax-tree/"
++                                   "lib/constrictor/Code/"
 +                                   "lib/eclector/"
 +                                   "lib/khazern/"
 +                                   "lib/trinsic/"

@@ -29,7 +29,7 @@
 	  (ERROR 'ERROR))))
 
 ;;;; Metaobject type names.  closette makes every class, built-in ones
-;;;; included, an instance of STANDARD-CLASS and has no CLASS,
+;;;; included, an instance of STANDARD-CLASS and has no
 ;;;; BUILT-IN-CLASS, GENERIC-FUNCTION or METHOD classes; provide the ANSI
 ;;;; type names on top of its model.
 
@@ -40,7 +40,6 @@
     BROADCAST-STREAM CONCATENATED-STREAM ECHO-STREAM FILE-STREAM
     STRING-STREAM SYNONYM-STREAM TWO-WAY-STREAM))
 
-(ensure-type 'CLASS (lambda (obj _env) (and (classp obj) 'T)))
 (ensure-type 'BUILT-IN-CLASS
 	     (lambda (obj _env)
 	       (and (classp obj)

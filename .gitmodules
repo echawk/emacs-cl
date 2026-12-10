@@ -34,3 +34,6 @@
 [submodule "lib/concrete-syntax-tree"]
 	path = lib/concrete-syntax-tree
 	url = https://github.com/s-expressionists/Concrete-Syntax-Tree.git
+[submodule "lib/constrictor"]
+	path = lib/constrictor
+	url = https://github.com/s-expressionists/Constrictor.git

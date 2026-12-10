@@ -79,8 +79,15 @@ SICL library candidates
   The submodule is registered as the `concrete-syntax-tree` ASDF system.
   `cst:cst-from-expression` and `cst:raw` can be used to round-trip atoms
   and lists through the compiled library.
+* [Constrictor](https://github.com/s-expressionists/Constrictor) implements
+  the conses dictionary. Startup installs its `COPY-TREE`, `LIST-LENGTH`,
+  and `NRECONC` on the standard `CL` symbols. The bootstrap loads and
+  compiles those files directly from the submodule. The
+  `constrictor-extrinsic` ASDF system exposes the rest separately for
+  comparison with the ANSI cons tests.
 * Ctype is a candidate for TYPEP and SUBTYPEP. Its implementation-specific
   configuration covers class lookup, type expansion, and numeric formats.
+  Closette provides the `CLASS` specializer used by Ctype's runtime.
   [Ctype reference manual](https://quickref.common-lisp.net/ctype.html)
 * Incless, Inravina, and Invistra provide printing, pretty printing, and
   FORMAT. The full stack needs Gray streams and host floating-point support
