@@ -1059,6 +1059,7 @@
 ;;; function table.
 
 (defun finalize-generic-function (gf)
+  (clrhash (classes-to-emf-table gf))
   (setf (generic-function-discriminating-function gf)
         (funcall (if (eq (class-of gf) the-class-standard-gf)
                      #'std-compute-discriminating-function
@@ -1069,7 +1070,6 @@
   (setf (gethash (generic-function-discriminating-function gf)
                  *funcallable-instances*)
         gf)
-  (clrhash (classes-to-emf-table gf))
   (values))
 
 ;;; make-instance-standard-generic-function creates and initializes an
@@ -1340,33 +1340,53 @@
 
 ;;; compute-discriminating-function
 
+(defun eql-dispatch-tables (gf)
+  (let ((tables (make-list (length (gf-required-arglist gf))))
+        (has-eql-specializer nil))
+    (dolist (method (generic-function-methods gf))
+      (mapl (lambda (positions specializers)
+              (let ((specializer (first specializers)))
+                (when (eql-specializer-p specializer)
+                  (unless (first positions)
+                    (setf (first positions) (make-hash-table :test #'eql)))
+                  (setf (gethash (eql-specializer-object specializer) (first positions))
+                        specializer
+                        has-eql-specializer t))))
+            tables (method-specializers method)))
+    (when has-eql-specializer tables)))
+
+(defun eql-dispatch-key (arguments tables)
+  ;; Retain the class as well as the EQL match. CHANGE-CLASS can preserve
+  ;; the object's identity while changing which class methods apply.
+  (mapcar (lambda (argument table)
+            (let ((class (class-of argument))
+                  (specializer (when table (gethash argument table))))
+              (if specializer (cons class specializer) class)))
+          arguments tables))
+
 (defun std-compute-discriminating-function (gf)
-  (let ((value-dispatch
-          (some #'(lambda (method)
-                    (some #'eql-specializer-p (method-specializers method)))
-                (generic-function-methods gf))))
+  (let ((effective-methods (classes-to-emf-table gf)))
+    (setf (gethash :eql-dispatch-tables effective-methods) (eql-dispatch-tables gf))
     #'(lambda (&rest args)
-        (if value-dispatch
-            (funcall (effective-method-function gf (compute-applicable-methods gf args))
-                     args)
-            (let* ((classes (mapcar #'class-of (required-portion gf args)))
-                   (emfun (gethash classes (classes-to-emf-table gf) nil)))
-              (if emfun
-                  (funcall emfun args)
-                  (slow-method-lookup gf args classes)))))))
+        (let* ((eql-tables (gethash :eql-dispatch-tables effective-methods))
+               (required (required-portion gf args))
+               (key (if eql-tables
+                        (eql-dispatch-key required eql-tables)
+                        (mapcar #'class-of required)))
+               (emfun (gethash key effective-methods)))
+          (unless emfun
+            (let ((methods (if eql-tables
+                               (compute-applicable-methods gf args)
+                               (compute-applicable-methods-using-classes gf key))))
+              (setf emfun (effective-method-function gf methods)
+                    (gethash key effective-methods) emfun)))
+          (funcall emfun args)))))
 
 (defun effective-method-function (gf methods)
   (funcall (if (eq (class-of gf) the-class-standard-gf)
                #'std-compute-effective-method-function
                #'compute-effective-method-function)
            gf methods))
-
-(defun slow-method-lookup (gf args classes)
-  (let* ((applicable-methods
-           (compute-applicable-methods-using-classes gf classes))
-         (emfun (effective-method-function gf applicable-methods)))
-    (setf (gethash classes (classes-to-emf-table gf)) emfun)
-    (funcall emfun args)))
 
 ;;; compute-applicable-methods-using-classes
 

@@ -1168,6 +1168,18 @@
         (length (compute-applicable-methods #'eql-dispatch '(:first))))
   (:symbol (:first :symbol) :second :symbol 2))
 
+(defmethod eql-cache-test ((object t)) :default)
+
+(deftest "EQL dispatch invalidates cached methods and preserves captured functions"
+  (progn
+    (eval '(defmethod eql-cache-test ((object (eql :special))) :old))
+    (let* ((function (fdefinition 'eql-cache-test))
+           (before (funcall function :special)))
+      (eval '(defmethod eql-cache-test ((object (eql :special))) :new))
+      (list before (funcall function :special)
+            (eql-cache-test :other) (eql-cache-test :special))))
+  (:old :new :default :new))
+
 (defgeneric combined-method (object)
   (:method-combination nconc :most-specific-last))
 
