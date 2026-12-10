@@ -65,11 +65,6 @@
   (def CDAAAR) (def CDAADR) (def CDADAR) (def CDADDR)
   (def CDDAAR) (def CDDADR) (def CDDDAR) (def CDDDDR))
 
-(defun COPY-TREE (tree)
-  (if (CONSP tree)
-      (CONS (COPY-TREE (CAR tree)) (COPY-TREE (CDR tree)))
-      tree))
-
 (cl:defun SUBLIS (alist tree &KEY KEY TEST TEST-NOT)
   (unless KEY
     (setq KEY #'IDENTITY))
@@ -209,8 +204,6 @@
 
 (fset 'LIST* (symbol-function 'list*))
 
-(fset 'LIST-LENGTH (symbol-function 'list-length))
-
 (fset 'LISTP (symbol-function 'listp))
 
 (cl:defun MAKE-LIST (size &KEY INITIAL-ELEMENT)
@@ -340,9 +333,6 @@
 (defun REVAPPEND (list tail)
   (nconc (reverse list) tail))
 
-(defun NRECONC (list tail)
-  (nconc (nreverse list) tail))
-
 (cl:defun BUTLAST (list &OPTIONAL (n 1))
   (LDIFF list (LAST list n)))
 
@@ -380,7 +370,7 @@
     (do ((list list (cdr list))
 	 (r '() (cons (car list) r)))
 	((atom list)
-	 (if (EQL list object) (nreverse r) (NRECONC r list)))
+	 (if (EQL list object) (nreverse r) (nconc (nreverse r) list)))
       (when (EQL object list)
 	(throw 'LDIFF (nreverse r))))))
 
