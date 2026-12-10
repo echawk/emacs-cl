@@ -310,14 +310,9 @@
   nil)
 
 (cl:defun DOCUMENTATION (object type)
-  ;; An INTERPRETED-FUNCTION vector and a real byte-code object both
-  ;; happen to keep their docstring at index 4 (the latter by Emacs's own
-  ;; #[ARGLIST BYTECODE CONSTANTS DEPTH DOCSTRING ...] convention; see
-  ;; compile-lambda in cl-compile.el, which pushes DOC as the first body
-  ;; form so the byte compiler embeds it the same way).
-  (when (and (or (COMPILED-FUNCTION-P object) (INTERPRETED-FUNCTION-P object))
-	     (> (length object) 4))
-    (aref object 4)))
+  (cond
+   ((INTERPRETED-FUNCTION-P object) (interp-fn-doc object))
+   ((COMPILED-FUNCTION-P object) (documentation object t))))
 
 (set-fun '(SETF DOCUMENTATION) (lambda (value object type) value))
 
@@ -395,7 +390,11 @@
   "Emacs Common Lisp")
 
 (defun LISP-IMPLEMENTATION-VERSION ()
-  "0.8")
+  (if emacs-cl-native-compiler
+      (progn
+        (emacs-cl-require-native-compiler)
+        (concat "0.8-native-" comp-native-version-dir))
+    "0.8"))
 
 (defun SHORT-SITE-NAME ()
   nil)

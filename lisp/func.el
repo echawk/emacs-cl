@@ -14,7 +14,7 @@
   (when byte-compile-warnings
     (byte-compile-log-1 (format "cl:defun %s" name)))
   `(progn
-     (fset ',name (cl:lambda ,lambda-list ,@body))
+     (defun ,name ,@(cdr (expand-lambda lambda-list body)))
      ',name))
 
 (defmacro parse-parameter (p kind k v i s err)

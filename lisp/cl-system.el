@@ -7,20 +7,33 @@
 
 ;;; COMPILE-FILE is defined in cl-compile.el.
 
-(defun elc-file (filename)
-  (MERGE-PATHNAMES (MAKE-PATHNAME (kw TYPE) "elc") filename))
+(defun compiled-file (filename)
+  (let ((type (if emacs-cl-native-compiler "eln" "elc")))
+    (MERGE-PATHNAMES (MAKE-PATHNAME (kw TYPE) type) filename)))
 
 (cl:defun COMPILE-FILE-PATHNAME (input-file
-				 &KEY (OUTPUT-FILE (elc-file input-file))
+				 &KEY (OUTPUT-FILE (compiled-file input-file))
 				 &ALLOW-OTHER-KEYS)
   (let* ((input (MERGE-PATHNAMES input-file)))
     (MERGE-PATHNAMES OUTPUT-FILE input)))
 
-(defun file-has-elc-magic-p (pathname)
-  (WITH-OPEN-FILE (stream pathname)
-    (let ((magic (make-string 4 0)))
-      (and (eq (READ-SEQUENCE magic stream) 4)
-	   (STRING= magic ";ELC")))))
+(defun compiled-file-format (pathname)
+  "Recognize compiled files even when OUTPUT-FILE gave them another suffix."
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally (NAMESTRING pathname) nil 0 4)
+    (let ((magic (buffer-string)))
+      (cond
+       ((equal magic ";ELC") 'byte)
+       ;; Native compilers emit ELF shared objects and Mach-O libraries.
+       ((member magic '("\177ELF" "\316\372\355\376" "\317\372\355\376"
+                        "\376\355\372\316" "\376\355\372\317"))
+        'native)
+       ;; PE executables begin with an MZ header and a DOS stub.
+       ((and (eq system-type 'windows-nt)
+             (string-prefix-p "MZ" magic)
+             (string-match-p "[\0\200-\377]" magic))
+        'native)))))
 
 ;;; Like SBCL, ignore a leading "#!" line so scripts can be loaded.
 (defun skip-shebang-line (stream)
@@ -57,12 +70,17 @@
       ((or (STRINGP file) (PATHNAMEP file))
        (when VERBOSE
 	 (FORMAT T "~&;Loading ~A" (NAMESTRING *LOAD-PATHNAME*)))
-       (if (or (STRING= (PATHNAME-TYPE *LOAD-PATHNAME*) "elc")
-	       (file-has-elc-magic-p *LOAD-PATHNAME*))
-	   (load (NAMESTRING *LOAD-PATHNAME*))
-	   (WITH-OPEN-FILE (stream *LOAD-PATHNAME*)
-	     (skip-shebang-line stream)
-	     (LOAD stream (kw PRINT) PRINT)))
+       (pcase (compiled-file-format *LOAD-PATHNAME*)
+         ('byte (load (NAMESTRING *LOAD-PATHNAME*) nil nil t))
+         ('native
+          (unless (fboundp 'native-elisp-load)
+            (error "Cannot load native code with this Emacs"))
+          (let ((load-file-name (NAMESTRING *LOAD-PATHNAME*))
+                (load-in-progress t))
+            (native-elisp-load load-file-name)))
+         (_ (WITH-OPEN-FILE (stream *LOAD-PATHNAME*)
+              (skip-shebang-line stream)
+              (LOAD stream (kw PRINT) PRINT))))
        (cl:values T))
       (t
        (type-error file '(OR PATHNAME STRING STREAM))))))

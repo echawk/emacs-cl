@@ -4,7 +4,9 @@ EMACS = emacs
 COMPILER ?= byte
 
 all:
-	EMACS_CL_COMPILER=$(COMPILER) $(EMACS) -Q -batch -l load-cl.el -f compile-cl
+	EMACS_CL_COMPILER=$(COMPILER) $(EMACS) -Q -batch \
+	  --eval '(setq load-prefer-newer t emacs-cl-native-compiler nil)' \
+	  -l load-cl.el -f compile-cl
 
 check:
 	./test
