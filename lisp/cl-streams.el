@@ -434,7 +434,11 @@
 		   char)))))))
 
 (defun GET-OUTPUT-STREAM-STRING (stream)
-  (STRING-STREAM-string stream))
+  (let ((contents (STRING-STREAM-string stream)))
+    (if (listp contents)
+        (prog1 (concat (nreverse contents))
+          (setf (STRING-STREAM-string stream) nil))
+      contents)))
 
 (cl:defun MAKE-STRING-INPUT-STREAM (string &OPTIONAL (start 0) end)
   (mk-STRING-STREAM
@@ -456,12 +460,10 @@
 (cl:defun MAKE-STRING-OUTPUT-STREAM (&KEY (ELEMENT-TYPE 'CHARACTER))
   (mk-STRING-STREAM
    (kw direction) (kw OUTPUT)
-   (kw string) ""
    (kw write-fn)
      (lambda (char stream)
        (setf (STRING-STREAM-string stream)
-	     (concat (STRING-STREAM-string stream)
-		     (list (el-char char)))))))
+             (cons (el-char char) (STRING-STREAM-string stream))))))
 
 (cl:defun expand-with-input-from-string (var string body &KEY (START 0) END INDEX)
   (let ((body `(LOCALLY ,@body)))

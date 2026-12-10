@@ -154,6 +154,15 @@
     (write-string "text" output))
   "text")
 
+(deftest "collecting string output drains the stream"
+  (let ((output (make-string-output-stream)))
+    (write-string "héλ" output)
+    (let ((first (get-output-stream-string output))
+          (empty (get-output-stream-string output)))
+      (write-string "again" output)
+      (list first empty (get-output-stream-string output))))
+  ("héλ" "" "again"))
+
 (deftest "binding global special variable"
   (progn
     (makunbound '*foo*)
@@ -952,6 +961,27 @@
           (funcall (first counter))
           (funcall (second counter))))
   (0 1 1))
+
+(deftest "compiled recursive local function shares a captured binding"
+  (let ((fn (compile nil '(lambda (value)
+                            (let ((read-value (lambda () value)))
+                              (labels ((walk (steps)
+                                         (incf value)
+                                         (when (plusp steps)
+                                           (walk (1- steps)))))
+                                (walk 2))
+                              (funcall read-value))))))
+    (funcall fn 39))
+  42)
+
+(deftest "compiled closures keep separate bindings with the same name"
+  (let ((fn (compile nil '(lambda (value)
+                            (let ((outer (lambda () value))
+                                  (inner (let ((value :inner))
+                                           (lambda () value))))
+                              (list (funcall outer) (funcall inner)))))))
+    (funcall fn :outer))
+  (:outer :inner))
 
 (defmacro foo1 (&whole w) (cdr w))
 (defmacro foo2 (&whole w x) `(cons ',x ',w))
