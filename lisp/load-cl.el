@@ -122,12 +122,12 @@ than shadowing them; USE-PACKAGE additionally exposes its extra exports."
   (file-name-as-directory
    (expand-file-name ".." (file-name-directory load-file-name))))
 
-(defun load-bootstrap-slot-macros ()
+(defun load-bootstrap-common-macros ()
   (let* ((directory (expand-file-name
                      "lib/common-macros/Common-macro-definitions/Low"
                      emacs-cl-root-directory))
-         (names '("WITH-ACCESSORS" "WITH-SLOTS"))
-         (files '("with-accessors.lisp" "with-slots.lisp")))
+         (names '("RETURN" "UNLESS" "WHEN" "WITH-ACCESSORS" "WITH-SLOTS"))
+         (files (mapcar (lambda (name) (concat (downcase name) ".lisp")) names)))
     (unless (cl-every (lambda (file)
                         (file-readable-p (expand-file-name file directory)))
                       files)
@@ -137,10 +137,17 @@ than shadowing them; USE-PACKAGE additionally exposes its extra exports."
              (,(keyword "SHADOW") ,@names)))
     (dolist (file files)
       (LOAD (expand-file-name file directory)))
-    (dolist (name names)
-      (EVAL `(SETF (MACRO-FUNCTION (QUOTE ,(FIND-SYMBOL name "COMMON-LISP")))
-                   (MACRO-FUNCTION
-                    (QUOTE ,(FIND-SYMBOL name "COMMON-MACRO-DEFINITIONS"))))))))
+    (let ((implementations
+           (mapcar (lambda (name)
+                     (let ((source (FIND-SYMBOL name "COMMON-MACRO-DEFINITIONS")))
+                       (COMPILE nil (MACRO-FUNCTION source))))
+                   names)))
+      (cl-mapc (lambda (name implementation)
+                 (let ((source (FIND-SYMBOL name "COMMON-MACRO-DEFINITIONS"))
+                       (target (FIND-SYMBOL name "COMMON-LISP")))
+                   (EVAL `(SETF (MACRO-FUNCTION (QUOTE ,source)) (QUOTE ,implementation)
+                                (MACRO-FUNCTION (QUOTE ,target)) (QUOTE ,implementation)))))
+               names implementations))))
 
 (defun load-bootstrap-cons-functions ()
   (let ((directory (expand-file-name "lib/constrictor/Code/"
@@ -164,6 +171,7 @@ than shadowing them; USE-PACKAGE additionally exposes its extra exports."
   (interactive)
   (let ((load-path (cons (file-name-directory load-file-name) load-path))
 	(debug-on-error t)
+	(gc-cons-threshold (max gc-cons-threshold (* 16 1024 1024)))
 	(byte-compile-warnings nil)
 	(macroexp-inhibit-compiler-macros t)
 	(warning-minimum-level :error)
@@ -183,8 +191,8 @@ than shadowing them; USE-PACKAGE additionally exposes its extra exports."
 	    (mapc #'load-cl-file *cl-files*)
 	    (populate-packages)
 	    (load-closette (file-name-directory load-file-name))
-	    (load-bootstrap-slot-macros)
 	    (load-bootstrap-cons-functions)
+	    (load-bootstrap-common-macros)
 	    (garbage-collect))
 	(when old-byte-compile-warn-obsolete
 	  (fset 'byte-compile-warn-obsolete old-byte-compile-warn-obsolete))

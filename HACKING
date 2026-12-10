@@ -42,7 +42,7 @@ after the preceding one returns.
   (khazern-extrinsic:loop for x below 3 collect (* x x))
 
 CLOS is provided by Closette (lisp/closette.lisp), loaded as Common Lisp
-source before the SICL slot macros in load-cl.el. Its private helpers live in the
+source before the SICL libraries in load-cl.el. Its private helpers live in the
 CLOSETTE package. emacs-cl represents symbols in packages other than
 EMACS-LISP as uninterned Emacs Lisp symbols, so Elisp code that needs them
 must go through FIND-SYMBOL (see clos-function in cl-types.el).
@@ -67,9 +67,11 @@ SICL library candidates
   an adapter for the Closette method and EQL specializer operations
   used by Khazern.
 * [Common Macros](https://github.com/robert-strandh/Common-macros)
-  supplies WITH-ACCESSORS and WITH-SLOTS directly from
-  `Common-macro-definitions/Low` in its submodule. The full extrinsic
-  system needs Ecclesia, package-local nicknames, and a client protocol.
+  supplies `RETURN`, `UNLESS`, `WHEN`, `WITH-ACCESSORS`, and `WITH-SLOTS`
+  on the standard `CL` symbols at startup. The bootstrap loads and
+  compiles these macros directly from `Common-macro-definitions/Low`.
+  The full extrinsic system needs Ecclesia, package-local nicknames,
+  and a client protocol.
 * Eclector supplies a reader and readtable in separate packages. Its
   submodule uses Alexandria, Acclimation, and the Closer to MOP adapter.
   Reader clients can use `eclector.reader:read-from-string` to exercise
@@ -88,6 +90,7 @@ SICL library candidates
 * Ctype is a candidate for TYPEP and SUBTYPEP. Its implementation-specific
   configuration covers class lookup, type expansion, and numeric formats.
   Closette provides the `CLASS` specializer used by Ctype's runtime.
+  Ctype's `BASIC` long-form method combination still needs support.
   [Ctype reference manual](https://quickref.common-lisp.net/ctype.html)
 * Incless, Inravina, and Invistra provide printing, pretty printing, and
   FORMAT. The full stack needs Gray streams and host floating-point support

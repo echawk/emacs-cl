@@ -171,6 +171,13 @@
           (type-error () :dotted)))
   (#t #t #t :dotted))
 
+(deftest "ordinary control macros use Common Macros after bootstrap"
+  (list (eq (macro-function 'cl:when) (macro-function 'common-macro-definitions::when))
+        (eq (macro-function 'cl:unless) (macro-function 'common-macro-definitions::unless))
+        (multiple-value-list (when t (values :primary :secondary)))
+        (multiple-value-list (block nil (return (values :primary :secondary)))))
+  (#t #t (:primary :secondary) (:primary :secondary)))
+
 (deftest "binding global special variable"
   (progn
     (makunbound '*foo*)
