@@ -706,7 +706,7 @@
   (let ((remaining-constraints constraints)
         (remaining-elements elements)
         (result ())) 
-    (loop
+    (do () (nil)
      (let ((minimal-elements 
             (remove-if
              #'(lambda (class)
@@ -1520,7 +1520,7 @@
     (when (and (consp form) (eq (car form) 'block))
       (let ((body (cddr form))
             (doc-p nil))
-        (loop
+        (do () (nil)
           (cond ((and (consp (car body)) (eq (caar body) 'declare))
                  (push (pop body) prefix))
                 ((and (not doc-p) (stringp (car body)) (cdr body))
