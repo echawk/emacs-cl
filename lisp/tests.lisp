@@ -693,6 +693,12 @@
     (eq literal (funcall function)))
   #t)
 
+(deftest "compiled auxiliary parameters initialize in order"
+  (funcall (compile nil '(lambda (x &aux (y (+ x 1)) (z (* y 2)))
+                          (list y z)))
+           5)
+  (6 12))
+
 (deftest "symbol-macrolet"
   (symbol-macrolet ((x y))
     (let ((y nil))

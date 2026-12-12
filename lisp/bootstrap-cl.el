@@ -174,12 +174,18 @@
 
 (defun emacs-cl-build-asdf ()
   (when (file-readable-p (expand-file-name emacs-cl-asdf-source emacs-cl-root-directory))
-    (let ((emacs-cl-native-compiler (emacs-cl-build-native-p))
-          (emacs-cl-expanding-loop t)
-          (gc-cons-threshold (max gc-cons-threshold (* 128 1024 1024))))
-      (emacs-cl-load-library-file emacs-cl-asdf-source
-                                 (emacs-cl-library-cache emacs-cl-native-compiler)
-                                 (emacs-cl-library-input-time) t))))
+    (let* ((emacs-cl-native-compiler (emacs-cl-build-native-p))
+           (cache (emacs-cl-library-cache emacs-cl-native-compiler))
+           (output (emacs-cl-library-output emacs-cl-asdf-source cache))
+           (emacs-cl-expanding-loop t)
+           (gc-cons-threshold (max gc-cons-threshold (* 128 1024 1024)))
+           (loaded nil))
+      (emacs-cl-load-library-file emacs-cl-asdf-source cache
+                                 (emacs-cl-library-input-time) t t)
+      (unwind-protect
+          (progn (LOAD output) (setq loaded t))
+        (unless loaded
+          (delete-file output))))))
 
 (defun emacs-cl-require-asdf ()
   (unless (file-readable-p (expand-file-name emacs-cl-asdf-source emacs-cl-root-directory))

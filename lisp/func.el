@@ -218,7 +218,7 @@
 		default (compile-form default env)))
 	(push `(,var ,default) bindings)))
     (when bindings
-      `((setq ,@(nreverse bindings))))))
+      `((setf ,@(apply #'append (nreverse bindings)))))))
 
 (defun translate-lambda-list (lambda-list env)
   (mapcar (lambda (x)
