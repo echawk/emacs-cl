@@ -196,7 +196,14 @@
                                (emacs-cl-runtime-library-cache)
                                (emacs-cl-library-input-time) nil)
     (let ((register (FIND-SYMBOL "REGISTER-IMMUTABLE-SYSTEM" "ASDF"))
-          (find-system (FIND-SYMBOL "FIND-SYSTEM" "ASDF")))
+          (find-system (FIND-SYMBOL "FIND-SYSTEM" "ASDF"))
+          (clear-system (FIND-SYMBOL "CLEAR-SYSTEM" "ASDF"))
+          (version (FIND-SYMBOL "COMPONENT-VERSION" "ASDF"))
+          (source-file (FIND-SYMBOL "SYSTEM-SOURCE-FILE" "ASDF")))
       (dolist (system emacs-cl-preloaded-systems)
-        (FUNCALL find-system system)
-        (FUNCALL register system)))))
+        (let ((definition (FUNCALL find-system system)))
+          ;; Let ASDF create the preloaded instance with completed load
+          ;; actions. Preserve the version and location of the real system.
+          (FUNCALL clear-system system)
+          (FUNCALL register system (kw VERSION) (FUNCALL version definition)
+                   (kw SOURCE-FILE) (FUNCALL source-file definition)))))))
