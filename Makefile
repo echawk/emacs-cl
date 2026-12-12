@@ -23,7 +23,7 @@ asdf-emcl:
 	$(MAKE) -C asdf build/asdf.lisp
 	@set -e; output=$$(mktemp asdf/build/asdf-emcl.XXXXXX); \
 	  trap 'rm -f "$$output"' EXIT; \
-	  patch -F 0 -s -o "$$output" asdf/build/asdf.lisp < contrib/asdf-emacs-cl.patch; \
+	  patch -F 0 -s -o "$$output" asdf/build/asdf.lisp < patches/asdf/emacs-cl.patch; \
 	  if ! cmp -s "$$output" asdf/build/asdf-emcl.lisp; then \
 	    mv "$$output" asdf/build/asdf-emcl.lisp; \
 	  fi

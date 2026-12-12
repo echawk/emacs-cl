@@ -29,7 +29,7 @@ Build and load ASDF from the checkout.
 
 The regular build prepares ASDF when its submodule is initialized and
 compiles the bootstrap libraries listed in `lisp/bootstrap-cl.el`. The
-build applies `contrib/asdf-emacs-cl.patch` to the generated ASDF distribution.
+build applies `patches/asdf/emacs-cl.patch` to the generated ASDF distribution.
 `(require 'asdf)` loads the distribution once per session and registers
 fully preloaded systems. ASDF discovers additional systems in `lib/` and
 `contrib/`. Set `XDG_CACHE_HOME` to select an ASDF cache for those systems.
