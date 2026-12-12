@@ -88,11 +88,11 @@
 (DEFVAR *compilation-unit* nil)
 (DEFVAR *deferred-compilation-actions* nil)
 
-(cl:defmacro WITH-COMPILATION-UNIT ((&key OVERRIDE) &body body)
+(cl:defmacro WITH-COMPILATION-UNIT ((&rest options) &body body)
   `(PROGN
      (LET ((*compilation-unit* T))
        ,@body)
-     (WHEN (OR ,OVERRIDE (NOT *compilation-unit*))
+     (WHEN (OR ,(GETF options (kw OVERRIDE)) (NOT *compilation-unit*))
        (DOLIST (fn (NREVERSE *deferred-compilation-actions*))
 	 (FUNCALL fn))
        (SETQ *deferred-compilation-actions* nil))))
@@ -155,9 +155,4 @@
            (LOAD file)))
         ((string= (upcase (el-string string)) "ASDF")
          (unless (find "ASDF" *MODULES* :test #'STRING=)
-           (let ((file (expand-file-name "asdf/build/asdf-emcl.lisp"
-                                         emacs-cl-root-directory)))
-             (unless (file-readable-p file)
-               (ERROR "Build ASDF first with make asdf-emcl in ~A"
-                      emacs-cl-root-directory))
-             (LOAD file))))))))
+           (emacs-cl-require-asdf)))))))

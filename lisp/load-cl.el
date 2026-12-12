@@ -114,13 +114,17 @@
         (message "Loaded %s..." file)))))
 
 (defun load-closette (dir)
-  "Load closette (a reference CLOS/MOP implementation) as Common Lisp source.
+  "Load the Closette reference CLOS/MOP implementation.
 Under :emacs-cl it defines the standard COMMON-LISP symbols in place rather
 than shadowing them; USE-PACKAGE additionally exposes its extra exports."
   (message "Loading %s..." (expand-file-name "closette.lisp" dir))
   ;; Discard closette's bootstrap progress messages.
   (let ((*STANDARD-OUTPUT* (MAKE-BROADCAST-STREAM)))
-    (LOAD (expand-file-name "closette.lisp" dir)))
+    (if emacs-cl-building-libraries
+        (LOAD (expand-file-name "closette.lisp" dir))
+      (emacs-cl-load-library-file emacs-cl-closette-source
+                                 (emacs-cl-runtime-library-cache)
+                                 (emacs-cl-library-input-time) nil)))
   (USE-PACKAGE "CLOSETTE" (FIND-PACKAGE "EMACS-CL"))
   (load "cl-clos" nil t)
   (message "Loaded closette..."))
@@ -129,50 +133,8 @@ than shadowing them; USE-PACKAGE additionally exposes its extra exports."
   (file-name-as-directory
    (expand-file-name ".." (file-name-directory load-file-name))))
 
-(defun load-bootstrap-common-macros ()
-  (let* ((directory (expand-file-name
-                     "lib/common-macros/Common-macro-definitions/Low"
-                     emacs-cl-root-directory))
-         (names '("RETURN" "UNLESS" "WHEN" "WITH-ACCESSORS" "WITH-SLOTS"))
-         (files (mapcar (lambda (name) (concat (downcase name) ".lisp")) names)))
-    (unless (cl-every (lambda (file)
-                        (file-readable-p (expand-file-name file directory)))
-                      files)
-      (error "Initialize Common Macros with git submodule update --init lib/common-macros"))
-    (EVAL `(DEFPACKAGE "COMMON-MACRO-DEFINITIONS"
-             (,(keyword "USE") "COMMON-LISP")
-             (,(keyword "SHADOW") ,@names)))
-    (dolist (file files)
-      (LOAD (expand-file-name file directory)))
-    (let ((implementations
-           (mapcar (lambda (name)
-                     (let ((source (FIND-SYMBOL name "COMMON-MACRO-DEFINITIONS")))
-                       (COMPILE nil (MACRO-FUNCTION source))))
-                   names)))
-      (cl-mapc (lambda (name implementation)
-                 (let ((source (FIND-SYMBOL name "COMMON-MACRO-DEFINITIONS"))
-                       (target (FIND-SYMBOL name "COMMON-LISP")))
-                   (EVAL `(SETF (MACRO-FUNCTION (QUOTE ,source)) (QUOTE ,implementation)
-                                (MACRO-FUNCTION (QUOTE ,target)) (QUOTE ,implementation)))))
-               names implementations))))
-
-(defun load-bootstrap-cons-functions ()
-  (let ((directory (expand-file-name "lib/constrictor/Code/"
-                                     emacs-cl-root-directory))
-        (names '("COPY-TREE" "LIST-LENGTH" "NRECONC")))
-    (unless (file-readable-p (expand-file-name "list-length.lisp" directory))
-      (error "Initialize Constrictor with git submodule update --init lib/constrictor"))
-    (EVAL `(DEFPACKAGE "CONSTRICTOR"
-             (,(keyword "USE") "COMMON-LISP")
-             (,(keyword "SHADOW") ,@names)
-             (,(keyword "EXPORT") ,@names)))
-    (dolist (name names)
-      (LOAD (expand-file-name (concat (downcase name) ".lisp") directory)))
-    (dolist (name names)
-      (let ((source (FIND-SYMBOL name "CONSTRICTOR"))
-            (target (FIND-SYMBOL name "COMMON-LISP")))
-        (COMPILE source)
-        (fset target (FDEFINITION source))))))
+(load (expand-file-name "bootstrap-cl.el" (file-name-directory load-file-name))
+      nil t)
 
 (defun load-cl ()
   (interactive)
@@ -209,8 +171,8 @@ than shadowing them; USE-PACKAGE additionally exposes its extra exports."
               (load-cl-file file directory native-cache))
 	    (populate-packages)
 	    (load-closette (file-name-directory load-file-name))
-	    (load-bootstrap-cons-functions)
-	    (load-bootstrap-common-macros)
+	    (unless emacs-cl-building-libraries
+              (emacs-cl-bootstrap-libraries))
 	    (garbage-collect))
 	(when old-byte-compile-warn-obsolete
 	  (fset 'byte-compile-warn-obsolete old-byte-compile-warn-obsolete))
@@ -219,13 +181,13 @@ than shadowing them; USE-PACKAGE additionally exposes its extra exports."
 
 (defun compile-cl (&optional native)
   "Compile emacs-cl.
-With a prefix argument, or when EMACS_CL_COMPILER is `native', also
-compile the runtime sources to native code when Emacs supports it."
+With a prefix argument or a native build, also compile runtime sources to
+native code."
   (interactive "P")
   (let ((byte-compile-warnings nil))
     (dolist (file *cl-files*)
       (byte-compile-file (concat file ".el"))))
-  (when (or native (equal (getenv "EMACS_CL_COMPILER") "native"))
+  (when (or native (emacs-cl-build-native-p))
     (emacs-cl-require-native-compiler)
     (let ((byte-compile-warnings nil)
           (native-comp-eln-load-path

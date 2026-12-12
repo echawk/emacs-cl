@@ -653,6 +653,8 @@
                  (defun literal-in-loop ()~@
                    (loop for (nil item) in '((:skip :item))~@
                          collect '#:literal))~@
+                 (defun compiled-forward-reader () #'emacs-cl::test-forward-target)~@
+                 (defun emacs-cl::test-forward-target () :forward)~@
                  (defvar *compiled-argument* :outside)~@
                  (defun observe-compiled-argument () *compiled-argument*)~@
                  (defun use-compiled-argument~@
@@ -677,8 +679,9 @@
       (list (foo) (symbol-name literal) (symbol-package literal)
             (use-compiled-argument :value :inside) (observe-compiled-argument)
             (typep 3 'compiled-small) (typep 5 'compiled-small)
+            (funcall (compiled-forward-reader))
             (eval '(compiled-nested-key (() :value 42))))))
-  (#*11111111111010110101 "LITERAL" nil ((:value :inside) :value :inside) :outside #t nil 42))
+  (#*11111111111010110101 "LITERAL" nil ((:value :inside) :value :inside) :outside #t nil :forward 42))
 
 (deftest "compile preserves the identity of constants in returned functions"
   (let* ((literal (vector (gensym)))
@@ -1377,7 +1380,15 @@
         (integer-length -1) (integer-length -4))
   (#t nil #t nil 0 2))
 
-(load (merge-pathnames "contrib/gray-streams-emcl.lisp" el:|emacs-cl-root-directory|))
+(deftest "startup installs the bundled Common Lisp operators"
+  (list (every (lambda (feature) (member feature *features*))
+               '(:closette :constrictor :common-macros :khazern :ecclesia
+                 :concrete-syntax-tree :nontrivial-gray-streams))
+        (eq #'copy-tree #'constrictor:copy-tree)
+        (eq (macro-function 'when)
+            (macro-function 'common-macro-definitions::when))
+        (loop for i from 1 to 3 collect i))
+  (#t #t #t (1 2 3)))
 
 (defclass gray-output-test (ngray:fundamental-character-output-stream)
   ((target :initarg :target :reader gray-output-test-target)))

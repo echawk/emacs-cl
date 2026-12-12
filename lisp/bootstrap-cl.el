@@ -1,0 +1,196 @@
+;;; bootstrap-cl.el --- Common Lisp libraries built with emacs-cl -*- lexical-binding: nil -*-
+
+(defvar emacs-cl-building-libraries nil)
+(defconst emacs-cl-closette-source "lisp/closette.lisp")
+(defconst emacs-cl-asdf-source "asdf/build/asdf-emcl.lisp")
+
+(defconst emacs-cl-common-macros
+  '("RETURN" "UNLESS" "WHEN" "WITH-ACCESSORS" "WITH-SLOTS"))
+(defconst emacs-cl-constrictor-functions '("COPY-TREE" "LIST-LENGTH" "NRECONC"))
+
+;; Keep each group in dependency order. The first two groups install selected
+;; operators. The subsequent groups are whole runtime ASDF systems.
+(defconst emacs-cl-library-files
+  (list
+   (cons "lib/constrictor/Code/" (mapcar #'downcase emacs-cl-constrictor-functions))
+   (cons "lib/common-macros/Common-macro-definitions/Low/"
+         (mapcar #'downcase emacs-cl-common-macros))
+   '("lib/acclimation/" "packages" "locale" "date" "language"
+     "language-english" "language-french" "language-swedish"
+     "language-vietnamese" "language-japanese" "language-polish"
+     "language-german" "language-afrikaans" "condition" "restart"
+     "documentation" "init")
+   '("lib/trivial-package-locks/code/" "packages" "locks")
+   '("lib/trinsic/code/" "packages" "interface")
+   '("lib/trivial-with-current-source-form/code/" "package" "unsupported" "macro")
+   '("contrib/" "closer-mop-emcl")
+   '("lib/closer-mop/" "closer-mop-shared")
+   '("lib/khazern/code/" "packages" "interface" "utilities" "types" "conditions"
+     "conditions-english" "binding" "parser" "clause" "expansion"
+     "variable-init-and-stepping-clauses" "value-accumulation-clauses"
+     "termination-test-clauses" "unconditional-execution-clauses"
+     "conditional-execution-clauses" "miscellaneous-clauses"
+     "extrinsic/packages" "extrinsic/loop")
+   '("lib/ecclesia/" "packages" "conditions" "condition-reporters-english"
+     "argcount" "list-structure" "form" "declarations" "lambda-list-parsing"
+     "lambda-list-canonicalization" "destructuring" "canonicalized-destructuring")
+   '("lib/concrete-syntax-tree/" "packages" "generic-functions" "conditions"
+     "utilities" "cst" "cons-cst" "listify" "cstify" "cst-from-expression"
+     "quasiquotation" "reconstruct" "declarations" "body" "list-structure"
+     "bindings" "condition-reporters-english")
+   '("contrib/" "gray-streams-emcl")))
+
+(defconst emacs-cl-preloaded-systems
+  '("acclimation" "trivial-package-locks" "trinsic"
+    "trivial-with-current-source-form" "closer-mop" "khazern" "khazern-extrinsic"
+    "ecclesia" "concrete-syntax-tree" "nontrivial-gray-streams"))
+
+(defun emacs-cl-native-capable-p ()
+  (and (fboundp 'native-comp-available-p) (native-comp-available-p)))
+
+(defun emacs-cl-build-native-p ()
+  (pcase (getenv "EMACS_CL_COMPILER")
+    ("native" (emacs-cl-require-native-compiler) t)
+    ("byte" nil)
+    (_ (emacs-cl-native-capable-p))))
+
+(defun emacs-cl-library-cache (native)
+  (expand-file-name
+   (if native
+       (progn (require 'comp) (concat "lisp/.eln/common-lisp/" comp-native-version-dir "/"))
+     (concat "lisp/.eln/common-lisp/byte-" emacs-version "/"))
+   emacs-cl-root-directory))
+
+(defun emacs-cl-runtime-library-cache ()
+  (let ((native (and (not (equal (getenv "EMACS_CL_COMPILER") "byte"))
+                     (emacs-cl-native-capable-p)
+                     (emacs-cl-library-cache t))))
+    (if (and native (file-directory-p native)) native (emacs-cl-library-cache nil))))
+
+(defun emacs-cl-library-output (source cache)
+  (concat (file-name-sans-extension (expand-file-name source cache))
+          (if (string-prefix-p "byte-" (file-name-nondirectory (directory-file-name cache)))
+              ".elc" ".eln")))
+
+(defun emacs-cl-library-input-time ()
+  (let ((directory (expand-file-name "lisp/" emacs-cl-root-directory))
+        (latest 0))
+    (dolist (file (cons "closette.lisp"
+                        (mapcar (lambda (name) (concat name ".el"))
+                                (append '("bootstrap-cl" "load-cl" "cl-clos") *cl-files*))))
+      (let ((time (file-attribute-modification-time
+                   (file-attributes (expand-file-name file directory)))))
+        (when (time-less-p latest time)
+          (setq latest time))))
+    latest))
+
+(defun emacs-cl-load-library-file (source cache latest build &optional compile-only)
+  (let* ((input (expand-file-name source emacs-cl-root-directory))
+         (output (emacs-cl-library-output source cache))
+         (input-time (file-attribute-modification-time (file-attributes input)))
+         (output-time (file-attribute-modification-time (file-attributes output))))
+    (unless input-time
+      (error "Missing %s. Initialize the library submodules with git submodule update --init" source))
+    (when (time-less-p latest input-time)
+      (setq latest input-time))
+    (when (and build (or (not output-time) (time-less-p output-time latest)))
+      (make-directory (file-name-directory output) t)
+      (message "Compiling %s" source)
+      (unless (COMPILE-FILE input (kw OUTPUT-FILE) output)
+        (error "Compilation failed for %s" source)))
+    (unless compile-only
+      (let ((compiled (or build (and output-time (not (time-less-p output-time latest))))))
+        (LOAD (if compiled output input))))
+    latest))
+
+(defvar emacs-cl-legacy-loop nil)
+(defvar emacs-cl-khazern-loop nil)
+(defvar emacs-cl-expanding-loop nil)
+
+(defun emacs-cl-expand-loop (form environment)
+  ;; Khazern's expansion uses LOOP internally.
+  (if emacs-cl-expanding-loop
+      (FUNCALL emacs-cl-legacy-loop form environment)
+    (let ((emacs-cl-expanding-loop t))
+      (FUNCALL emacs-cl-khazern-loop form environment))))
+
+(defun emacs-cl-install-bootstrap-operators (directory)
+  (cond
+   ((equal directory "lib/constrictor/Code/")
+    (dolist (name emacs-cl-constrictor-functions)
+      (let ((source (FIND-SYMBOL name "CONSTRICTOR"))
+            (target (FIND-SYMBOL name "COMMON-LISP")))
+        (when (INTERPRETED-FUNCTION-P (FDEFINITION source))
+          (COMPILE source))
+        (fset target (FDEFINITION source))))
+    (pushnew (kw CONSTRICTOR) *FEATURES*))
+   ((equal directory "lib/common-macros/Common-macro-definitions/Low/")
+    (dolist (name emacs-cl-common-macros)
+      (let* ((source (FIND-SYMBOL name "COMMON-MACRO-DEFINITIONS"))
+             (target (FIND-SYMBOL name "COMMON-LISP"))
+             (function (MACRO-FUNCTION source))
+             (implementation (if (INTERPRETED-FUNCTION-P function)
+                                 (COMPILE nil function)
+                               function)))
+        (puthash source implementation *macro-functions*)
+        (puthash target implementation *macro-functions*)))
+    (pushnew (kw COMMON-MACROS) *FEATURES*))))
+
+(defun emacs-cl-bootstrap-libraries (&optional build)
+  (let* ((cache (if build (emacs-cl-library-cache emacs-cl-native-compiler)
+                  (emacs-cl-runtime-library-cache)))
+         (latest (emacs-cl-library-input-time))
+         (gc-cons-threshold (max gc-cons-threshold (* 128 1024 1024))))
+    (pushnew (kw CLOSETTE) *FEATURES*)
+    (EVAL `(DEFPACKAGE "CONSTRICTOR"
+             (,(keyword "USE") "COMMON-LISP")
+             (,(keyword "SHADOW") ,@emacs-cl-constrictor-functions)
+             (,(keyword "EXPORT") ,@emacs-cl-constrictor-functions)))
+    (EVAL `(DEFPACKAGE "COMMON-MACRO-DEFINITIONS"
+             (,(keyword "USE") "COMMON-LISP")
+             (,(keyword "SHADOW") ,@emacs-cl-common-macros)))
+    (dolist (group emacs-cl-library-files)
+      (dolist (file (cdr group))
+        (setq latest
+              (emacs-cl-load-library-file (concat (car group) file ".lisp") cache latest build)))
+      (emacs-cl-install-bootstrap-operators (car group)))
+    (let* ((loop (FIND-SYMBOL "LOOP" "COMMON-LISP"))
+           (finish (FIND-SYMBOL "LOOP-FINISH" "COMMON-LISP")))
+      (setq emacs-cl-legacy-loop (MACRO-FUNCTION loop)
+            emacs-cl-khazern-loop (MACRO-FUNCTION (FIND-SYMBOL "LOOP" "KHAZERN-EXTRINSIC")))
+      (puthash loop #'emacs-cl-expand-loop *macro-functions*)
+      (puthash finish (MACRO-FUNCTION (FIND-SYMBOL "LOOP-FINISH" "KHAZERN-EXTRINSIC"))
+               *macro-functions*))
+    (dolist (system emacs-cl-preloaded-systems)
+      (pushnew (keyword (upcase system)) *FEATURES*))))
+
+(defun emacs-cl-build-libraries ()
+  (let* ((emacs-cl-native-compiler (emacs-cl-build-native-p))
+         (cache (emacs-cl-library-cache emacs-cl-native-compiler))
+         (latest (emacs-cl-library-input-time)))
+    ;; This build process already bootstrapped CLOS from source.
+    (emacs-cl-load-library-file emacs-cl-closette-source cache latest t t)
+    (emacs-cl-bootstrap-libraries t)))
+
+(defun emacs-cl-build-asdf ()
+  (when (file-readable-p (expand-file-name emacs-cl-asdf-source emacs-cl-root-directory))
+    (let ((emacs-cl-native-compiler (emacs-cl-build-native-p))
+          (emacs-cl-expanding-loop t)
+          (gc-cons-threshold (max gc-cons-threshold (* 128 1024 1024))))
+      (emacs-cl-load-library-file emacs-cl-asdf-source
+                                 (emacs-cl-library-cache emacs-cl-native-compiler)
+                                 (emacs-cl-library-input-time) t))))
+
+(defun emacs-cl-require-asdf ()
+  (unless (file-readable-p (expand-file-name emacs-cl-asdf-source emacs-cl-root-directory))
+    (ERROR "Build ASDF first with make asdf-emcl in ~A" emacs-cl-root-directory))
+  (let ((emacs-cl-expanding-loop t)
+        (gc-cons-threshold (max gc-cons-threshold (* 128 1024 1024))))
+    (emacs-cl-load-library-file emacs-cl-asdf-source
+                               (emacs-cl-runtime-library-cache)
+                               (emacs-cl-library-input-time) nil)
+    (let ((register (FIND-SYMBOL "REGISTER-IMMUTABLE-SYSTEM" "ASDF"))
+          (find-system (FIND-SYMBOL "FIND-SYSTEM" "ASDF")))
+      (dolist (system emacs-cl-preloaded-systems)
+        (FUNCALL find-system system)
+        (FUNCALL register system)))))

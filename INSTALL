@@ -26,16 +26,18 @@ sessions load only the files you specify.
 Native compilation
 ------------------
 
-With a native-capable Emacs and libgccjit, build the runtime and start a
-session that compiles Common Lisp to native code.
+The default build uses native compilation when Emacs has libgccjit.
+Use COMPILER=byte to build bytecode artifacts on any supported Emacs.
+To request native compilation explicitly, run:
 
   make all COMPILER=native
   EMACS_CL_COMPILER=native bin/emcl
 
-Startup uses the matching native runtime files from lisp/.eln when available.
-In native mode, COMPILE returns native functions and COMPILE-FILE defaults to
-.eln output. ASDF uses the selected COMPILE-FILE output type for its caches.
-Set EMACS_CL_COMPILER=byte to use the bytecode runtime and compiler.
+Startup loads the matching artifacts from lisp/.eln and installs the bundled
+Common Lisp operators. (REQUIRE 'ASDF) loads the prebuilt ASDF distribution
+when available. EMACS_CL_COMPILER=native also makes COMPILE and COMPILE-FILE
+produce native code for code compiled within the session. Set
+EMACS_CL_COMPILER=byte to select the bytecode runtime and compiler.
 
 Inside Emacs
 ------------
