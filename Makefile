@@ -15,9 +15,12 @@ ifneq ($(wildcard asdf/Makefile),)
 libraries: asdf-emcl
 endif
 
-.PHONY: all runtime libraries check clean check-ansi asdf-emcl
+.PHONY: all runtime libraries check clean check-ansi check-sicl asdf-emcl
 check-ansi:
 	./bin/emcl-ansi $(ANSI_TEST_FILES)
+
+check-sicl:
+	./bin/emcl --non-interactive --load contrib/check-sicl.lisp
 
 asdf-emcl:
 	$(MAKE) -C asdf build/asdf.lisp

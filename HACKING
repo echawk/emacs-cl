@@ -115,3 +115,27 @@ SICL library candidates
   metaclass, which Closette does not supply. A bootstrap needs a target
   class environment so it can define that hierarchy while the host's
   classes remain available.
+
+Native component checks
+-----------------------
+
+Run `EMACS_CL_COMPILER=native make check-sicl` to load the pinned ASDF
+systems and exercise selected public entry points. Build the checkout first
+with `make`.
+
+The build and regression suite exercise the preloaded Closette, Khazern,
+Constrictor and Common Macros operators, plus the supporting systems in
+`lisp/bootstrap-cl.el`. Separate native compilation probes reached the
+following entry points.
+
+| Component | Verified behavior or blocker |
+| --- | --- |
+| Eclector | Compiled and loaded the reader, readtables and parse-result code. The reader handled a radix literal and a cyclic labeled object. |
+| Quaviver | Compiled and loaded the binary64 adapter. Finite values, subnormals and signed zero round-tripped. |
+| Clostrophilia | Compiled and loaded the specializer and slot-definition classes tested with Closette. The full class hierarchy requires the `BUILT-IN-CLASS` metaclass to define its root class. |
+| Ctype | Compiled and loaded its client and runtime layers. Loading its generic functions requires the long-form `BASIC` method combination. |
+| Incless, Inravina and Invistra | Compiled and loaded the extrinsic printer stack. The FORMAT iteration smoke test raises an unbound compiler register. |
+
+These checks exercise library entry points. Run the ANSI suite to measure the
+behavior of the complete implementation, including the host compiler, package
+system and CLOS operations.
