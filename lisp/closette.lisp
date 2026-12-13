@@ -252,7 +252,10 @@
 (defvar *funcallable-instances* (make-hash-table :test #'eq))
 
 (defun funcallable-instance-of (x)
-  (or (and (functionp x) (gethash x *funcallable-instances*)) x))
+  (or (and (functionp x)
+           (or (gethash x *funcallable-instances*)
+               (el:|clos-funcallable-object| x)))
+      x))
 
 (defun std-slot-value (instance slot-name)
   (let* ((class (class-of instance))

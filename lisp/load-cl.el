@@ -110,7 +110,8 @@
         (if (and native-file (file-exists-p native-file)
                  (not (file-newer-than-file-p path native-file)))
             (load native-file nil nil t)
-          (load (file-name-sans-extension path)))
+          (let ((load-prefer-newer t))
+            (load (file-name-sans-extension path))))
         (message "Loaded %s..." file)))))
 
 (defun load-closette (dir)
@@ -170,6 +171,7 @@ than shadowing them; USE-PACKAGE additionally exposes its extra exports."
 	    (dolist (file *cl-files*)
               (load-cl-file file directory native-cache))
 	    (populate-packages)
+            (install-package-local-nickname-api)
 	    (load-closette (file-name-directory load-file-name))
 	    (unless emacs-cl-building-libraries
               (emacs-cl-bootstrap-libraries))

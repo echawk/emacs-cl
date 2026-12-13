@@ -17,6 +17,50 @@
 (ensure-type (FIND-SYMBOL "EQL-SPECIALIZER" "MOP")
              (lambda (object _env) (clos-call "EQL-SPECIALIZER-P" object)))
 
+;;;; Callable instances use a host closure for invocation and a Closette
+;;;; object for class identity and slots.
+
+(defun clos-wrap-funcallable-object (instance)
+  (let* ((entry (cons instance nil))
+         (function (lambda (&rest arguments)
+                     (unless (cdr entry)
+                       (ERROR "The funcallable instance has no function installed."))
+                     (APPLY (cdr entry) arguments))))
+    (puthash function entry clos-funcallable-objects)
+    function))
+
+(defun clos-set-funcallable-instance-function (instance function)
+  (let ((entry (gethash instance clos-funcallable-objects)))
+    (unless entry
+      (type-error instance (FIND-SYMBOL "FUNCALLABLE-STANDARD-OBJECT" "MOP")))
+    (unless (TYPEP function 'FUNCTION)
+      (type-error function 'FUNCTION))
+    (setcdr entry function)))
+
+(let ((class (FIND-SYMBOL "FUNCALLABLE-STANDARD-CLASS" "MOP"))
+      (object (FIND-SYMBOL "FUNCALLABLE-STANDARD-OBJECT" "MOP"))
+      (setter (FIND-SYMBOL "SET-FUNCALLABLE-INSTANCE-FUNCTION" "MOP")))
+  (EVAL `(PROGN
+           (DEFCLASS ,class (STANDARD-CLASS) ())
+           (DEFCLASS ,object (STANDARD-OBJECT FUNCTION) ()
+             (,(kw METACLASS) ,class))
+           (DEFMETHOD ALLOCATE-INSTANCE ((CLASS ,class))
+             (clos-wrap-funcallable-object (CALL-NEXT-METHOD)))))
+  (fset setter #'clos-set-funcallable-instance-function))
+
+;;;; DOCUMENTATION is extensible for user-defined function classes.
+
+(defalias 'clos-default-documentation (symbol-function 'DOCUMENTATION))
+(FMAKUNBOUND 'DOCUMENTATION)
+(FMAKUNBOUND '(SETF DOCUMENTATION))
+(EVAL '(PROGN
+         (DEFGENERIC DOCUMENTATION (OBJECT TYPE))
+         (DEFMETHOD DOCUMENTATION ((OBJECT T) (TYPE T))
+           (clos-default-documentation OBJECT TYPE))
+         (DEFGENERIC (SETF DOCUMENTATION) (VALUE OBJECT TYPE))
+         (DEFMETHOD (SETF DOCUMENTATION) (VALUE (OBJECT T) (TYPE T))
+           VALUE)))
+
 ;;;; MAKE-LOAD-FORM.  Its T method, built-in-make-load-form in
 ;;;; cl-compile.el, is needed by COMPILE-FILE for literals that aren't
 ;;;; trivially printable (e.g. shared or circular structure).

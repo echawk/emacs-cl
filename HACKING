@@ -143,6 +143,9 @@ following entry points.
 | Ctype | Compiled and loaded the type implementation and extrinsic interface in a native probe with the host character-range scan limited to ASCII. |
 | Incless, Inravina and Invistra | Compiled and loaded the extrinsic printer stack. The FORMAT iteration probe reached an argument-count error in `FORMAT-AESTHETIC`. |
 | trivial-gray-streams | Patched upstream's implementation selection and verified all 23 Gray dispatch cases, including a separate read-sequence check. |
+| Buoy | The pinned simulation system loads with Quaviver already available. Exact `ROUND` and ratio comparisons let the square-root initialization complete. Float conversion and a sine identity passed the simulation smoke test. |
+| Maclina | Loaded the pinned base, compiler, and cross-VM source files. Callable class instances retain their slots when their underlying function changes. |
+| Extrinsicl | Loaded the package definition. Installing the extrinsic environment needs additional MOP support. The aliases file reaches the missing `CLOSER-MOP:CLASS-FINALIZED-P` export. |
 | Cyclosis | Candidate for the standard stream dictionary and Gray streams. Its extrinsic system depends on Alexandria and Trinsic. |
 | Consecution | Candidate for standard sequence operations. Its extrinsic system depends on fast-generic-functions and that library's metaobject sealing support. |
 

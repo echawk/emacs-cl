@@ -320,8 +320,19 @@
      (when *PRINT-GENSYM*
        (WRITE-STRING "#:" stream)))
     (t
-     (WRITE-STRING (PACKAGE-NAME (SYMBOL-PACKAGE symbol)) stream)
-     (WRITE-STRING (if (external-symbol-p symbol) ":" "::") stream))))
+     (let* ((home (SYMBOL-PACKAGE symbol))
+            (nicknames (gethash *PACKAGE* *package-local-nicknames*))
+            (nickname (or (rassq home nicknames)
+                          (find-if (lambda (entry) (memq symbol (package-exported (cdr entry))))
+                                   nicknames))))
+       (WRITE-STRING (or (car nickname) (PACKAGE-NAME home)) stream)
+       (WRITE-STRING (if (if nickname
+                             (eq (NTH-VALUE 1 (find-present-symbol (SYMBOL-NAME symbol)
+                                                                   (cdr nickname)))
+                                 kw:EXTERNAL)
+                           (external-symbol-p symbol))
+                         ":" "::")
+                     stream)))))
 
 (defun print-symbol-name (name stream)
   (let* ((read-sym (unless (EQUAL name "")

@@ -41,6 +41,7 @@
   (vector-and-typep package 'PACKAGE))
 
 (DEFVAR *all-packages* nil)
+(defvar *package-local-nicknames* (make-hash-table :test 'eq))
 
 (defun* EXPORT (symbols &optional (package-designator *PACKAGE*))
   (let ((package (FIND-PACKAGE package-designator)))
@@ -57,11 +58,53 @@
   (if (PACKAGEP name)
       name
       (let ((string (el-string (STRING name))))
-	(find-if 
-	 (lambda (p)
-	   (or (STRING= string (PACKAGE-NAME p))
-	       (find string (PACKAGE-NICKNAMES p) :test 'equal)))
-	 *all-packages*))))
+        (or (when (boundp '*PACKAGE*)
+              (cdr (assoc string (gethash *PACKAGE* *package-local-nicknames*))))
+            (find-if
+             (lambda (p)
+               (or (STRING= string (PACKAGE-NAME p))
+                   (find string (PACKAGE-NICKNAMES p) :test 'equal)))
+             *all-packages*)))))
+
+(defun* PACKAGE-LOCAL-NICKNAMES (&optional (package *PACKAGE*))
+  (copy-tree (gethash (FIND-PACKAGE package) *package-local-nicknames*)))
+
+(defun PACKAGE-LOCALLY-NICKNAMED-BY-LIST (package)
+  (let ((target (FIND-PACKAGE package))
+        (users nil))
+    (maphash (lambda (user nicknames)
+               (when (rassq target nicknames)
+                 (push user users)))
+             *package-local-nicknames*)
+    users))
+
+(defun* ADD-PACKAGE-LOCAL-NICKNAME (nickname actual-package &optional (package *PACKAGE*))
+  (let* ((owner (FIND-PACKAGE package))
+         (target (FIND-PACKAGE actual-package))
+         (name (el-string (STRING nickname)))
+         (nicknames (gethash owner *package-local-nicknames*))
+         (entry (assoc name nicknames)))
+    (unless (and owner target (or (null entry) (eq (cdr entry) target)))
+      (ERROR 'PACKAGE-ERROR (kw PACKAGE) (or owner package)))
+    (unless entry
+      (puthash owner (cons (cons name target) nicknames) *package-local-nicknames*))
+    owner))
+
+(defun* REMOVE-PACKAGE-LOCAL-NICKNAME (nickname &optional (package *PACKAGE*))
+  (let* ((owner (FIND-PACKAGE package))
+         (nicknames (gethash owner *package-local-nicknames*))
+         (entry (assoc (el-string (STRING nickname)) nicknames)))
+    (when entry
+      (puthash owner (remq entry nicknames) *package-local-nicknames*)
+      T)))
+
+(defun install-package-local-nickname-api ()
+  (let ((package (MAKE-PACKAGE "PACKAGE-LOCAL-NICKNAMES")))
+    (dolist (function '(PACKAGE-LOCAL-NICKNAMES PACKAGE-LOCALLY-NICKNAMED-BY-LIST
+                        ADD-PACKAGE-LOCAL-NICKNAME REMOVE-PACKAGE-LOCAL-NICKNAME))
+      (let ((name (INTERN (symbol-name function) package)))
+        (fset name (symbol-function function))
+        (EXPORT name package)))))
 
 (cl:defun MAKE-PACKAGE (name &KEY NICKNAMES USE)
   (let ((package (make-vector 8 'PACKAGE))
@@ -185,6 +228,11 @@
 	    (ERROR 'PACKAGE-ERROR))
 	  (dolist (p (PACKAGE-USE-LIST package))
 	    (aset p 5 (delete package (PACKAGE-USED-BY-LIST p))))
+          (remhash package *package-local-nicknames*)
+          (maphash (lambda (owner nicknames)
+                     (puthash owner (cl-remove package nicknames :key #'cdr :test #'eq)
+                              *package-local-nicknames*))
+                   *package-local-nicknames*)
 	  (setq *all-packages* (delete package *all-packages*))
 	  (aset package 1 nil)
 	  T))))
@@ -273,6 +321,7 @@
 
 (cl:defmacro DEFPACKAGE (name &rest options)
   (let ((nicknames nil)
+        (local-nicknames nil)
 	(documentation nil)
 	(use-list nil)
 	(shadow-list nil)
@@ -287,6 +336,9 @@
 	  ((eq keyword (kw NICKNAMES))
 	   (dolist (i (rest option))
 	     (push (STRING i) nicknames)))
+          ((eq keyword (kw LOCAL-NICKNAMES))
+           (dolist (pair (rest option))
+             (push (mapcar #'STRING pair) local-nicknames)))
 	  ((eq keyword (kw DOCUMENTATION))
 	   (setq doc (second option)))
 	  ((eq keyword (kw SHADOW))
@@ -319,10 +371,11 @@
 	 (QUOTE ,use-list)
 	 (QUOTE ,import-list)
 	 (QUOTE ,intern-list)
-	 (QUOTE ,export-list))))))
+	 (QUOTE ,export-list)
+         (QUOTE ,local-nicknames))))))
 
 (defun %defpackage (name nicknames shadow-list shadowing-import
-		    use-list import-list intern-list export-list)
+		    use-list import-list intern-list export-list &optional local-nicknames)
   (let ((package (FIND-PACKAGE name)))
     (if package
 	(aset package 2 (mapcar #'STRING nicknames))
@@ -342,6 +395,8 @@
       (INTERN x package))
     (dolist (name export-list)
       (EXPORT (INTERN name package) package))
+    (dolist (pair (reverse local-nicknames))
+      (ADD-PACKAGE-LOCAL-NICKNAME (first pair) (second pair) package))
     package))
 
 (defun el-maphash (fn hash)

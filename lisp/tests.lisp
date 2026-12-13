@@ -1264,6 +1264,42 @@
   (list (grouped-method 1) (grouped-method :original))
   ((1) (:around :specific :replacement)))
 
+(deftest "ratio comparisons preserve precision beyond the float range"
+  (let* ((denominator (ash 1 2048))
+         (above (/ (1+ denominator) denominator))
+         (below (/ (1- denominator) denominator)))
+    (list (< below 1 above) (<= below above above) (<= above 1)))
+  (#t #t nil))
+
+(deftest "round uses the nearest even quotient and exact rational remainder"
+  (let ((denominator (ash 1 2048)))
+    (list (multiple-value-list (round 5 2))
+          (multiple-value-list (round 7 -2))
+          (multiple-value-list (round -7/2))
+          (multiple-value-bind (quotient remainder)
+              (round (/ (1+ denominator) denominator))
+            (and (= quotient 1) (= remainder (/ denominator))))))
+  ((2 1) (-4 -1) (-4 1/2) #t))
+
+(defclass callable-test-object (mop:funcallable-standard-object)
+  ((value :initarg :value :accessor callable-test-value))
+  (:metaclass mop:funcallable-standard-class))
+
+(defmethod documentation ((object callable-test-object) (type (eql 'function)))
+  (princ-to-string (callable-test-value object)))
+
+(deftest "funcallable instances retain their slots when their function changes"
+  (let ((object (make-instance 'callable-test-object :value 4)))
+    (mop:set-funcallable-instance-function
+     object (lambda (argument)
+              (values (+ (callable-test-value object) argument) :called)))
+    (let ((result (multiple-value-list (funcall object 3))))
+      (mop:set-funcallable-instance-function
+       object (lambda (argument) (* (callable-test-value object) argument)))
+      (list (functionp object) (typep object 'callable-test-object)
+            result (apply object '(3)) (documentation object 'function))))
+  (#t #t (7 :called) 12 "4"))
+
 (defun ordinary-function-for-generic-test () :ordinary)
 
 (deftest "ensure-generic-function preserves ordinary functions"
@@ -1427,6 +1463,18 @@
 
 (defclass gray-output-test (ngray:fundamental-character-output-stream)
   ((target :initarg :target :reader gray-output-test-target)))
+
+(defpackage #:local-nickname-test
+  (:use)
+  (:local-nicknames (#:l #:common-lisp)))
+
+(deftest "package local nicknames resolve and print only in their owning package"
+  (list (find-package "L")
+        (let ((*package* (find-package "LOCAL-NICKNAME-TEST")))
+          (list (eq (find-package #\L) (find-package "COMMON-LISP"))
+                (eq (read-from-string "L:CONS") 'cons)
+                (prin1-to-string 'cons))))
+  (nil (#t #t "L:CONS")))
 
 (defmethod ngray:stream-write-char ((stream gray-output-test) character)
   (write-char character (gray-output-test-target stream)))

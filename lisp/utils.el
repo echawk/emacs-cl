@@ -53,6 +53,7 @@
 
 (defun vector-and-typep (object type)
   (and (vectorp object)
+       (> (length object) 0)
        (eq (aref object 0) type)))
 
 (defun curry (fn &rest args1)

@@ -68,6 +68,10 @@
     ((and (or (integerp num1) (floatp num1))
 	  (or (integerp num2) (floatp num2)))
      (< num1 num2))
+    ((and (or (ratiop num1) (ratiop num2))
+          (RATIONALP num1) (RATIONALP num2))
+     (binary< (binary* (NUMERATOR num1) (DENOMINATOR num2))
+              (binary* (NUMERATOR num2) (DENOMINATOR num1))))
     ((or (ratiop num1) (ratiop num2))
      ;; TODO
      (< (/ (FLOAT (NUMERATOR num1)) (FLOAT (DENOMINATOR num1)))
@@ -96,6 +100,10 @@
     ((and (or (integerp num1) (floatp num1))
 	  (or (integerp num2) (floatp num2)))
      (<= num1 num2))
+    ((and (or (ratiop num1) (ratiop num2))
+          (RATIONALP num1) (RATIONALP num2))
+     (binary<= (binary* (NUMERATOR num1) (DENOMINATOR num2))
+               (binary* (NUMERATOR num2) (DENOMINATOR num1))))
     ((or (ratiop num1) (ratiop num2))
      ;; TODO
      (<= (/ (FLOAT (NUMERATOR num1)) (FLOAT (DENOMINATOR num1)))
@@ -314,10 +322,15 @@
     (cl:values (FLOAT quotient) remainder)))
 
 (cl:defun ROUND (number &OPTIONAL (divisor 1))
-  (MULTIPLE-VALUE-BIND (quotient remainder)
-      ;; TODO: proper rounding
-      (TRUNCATE (binary+ number .5) divisor)
-    (cl:values quotient remainder)))
+  (MULTIPLE-VALUE-BIND (quotient remainder) (TRUNCATE number divisor)
+    (let ((twice-remainder (binary* 2 (ABS remainder)))
+          (magnitude (ABS divisor)))
+      (if (or (binary< magnitude twice-remainder)
+              (and (binary= magnitude twice-remainder) (ODDP quotient)))
+          (let ((step (if (eq (MINUSP remainder) (MINUSP divisor)) 1 -1)))
+            (cl:values (binary+ quotient step)
+                       (binary- remainder (binary* step divisor))))
+        (cl:values quotient remainder)))))
 
 (cl:defun FROUND (number &OPTIONAL (divisor 1))
   (MULTIPLE-VALUE-BIND (quotient remainder) (ROUND number divisor)
@@ -646,7 +659,7 @@
 (defun ABS (number)
   (cond
     ((integerp number)
-     (if (eql number MOST-NEGATIVE-FIXNUM)
+     (if (and (not native-bignum-arithmetic-p) (eql number MOST-NEGATIVE-FIXNUM))
 	 (vector 'BIGNUM number 0)
 	 (abs number)))
     ((floatp number)

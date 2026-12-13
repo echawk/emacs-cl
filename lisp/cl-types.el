@@ -103,13 +103,20 @@
 
 (defun generic-function-object-p (fn)
   "Whether FN is the function installed for a closette generic function."
-  (and (clos-function "FUNCALLABLE-INSTANCE-OF")
-       (not (eq (clos-call "FUNCALLABLE-INSTANCE-OF" fn) fn))))
+  (when (FIND-PACKAGE "CLOSETTE")
+    (let ((table (FIND-SYMBOL "*FUNCALLABLE-INSTANCES*" "CLOSETTE")))
+      (and table (boundp table) (gethash fn (symbol-value table)) t))))
+
+(defvar clos-funcallable-objects (make-hash-table :test 'eq :weakness 'key))
+
+(defun clos-funcallable-object (function)
+  (car (gethash function clos-funcallable-objects)))
 
 (defvar *std-instance-tag* nil
   "The tag closette's DEFSTRUCT puts in slot 0 of every CLOS instance.")
 
 (defun clos-instance-p (object)
+  (setq object (or (clos-funcallable-object object) object))
   (and *std-instance-tag* (vectorp object) (> (length object) 0)
        (eq (aref object 0) *std-instance-tag*)))
 

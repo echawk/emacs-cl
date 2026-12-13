@@ -840,7 +840,8 @@
 	 sym)
 	((eq status kw:INTERNAL)
 	 (if (and (< colons 2) (not (eq package *PACKAGE*)))
-	     (ERROR "Internal symbol.")
+	     (ERROR "Symbol ~A is not external in package ~A."
+                    token (PACKAGE-NAME (FIND-PACKAGE package)))
 	     sym))
 	((null status)
 	 (NTH-VALUE 0 (INTERN token package)))))))

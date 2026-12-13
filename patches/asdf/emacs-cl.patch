@@ -44,7 +44,7 @@
      (not-implemented-error 'raw-command-line-arguments))
  
    (defun command-line-arguments (&optional (arguments (raw-command-line-arguments)))
-@@ -13394,7 +13398,26 @@
+@@ -13394,7 +13398,42 @@
        :inherit-configuration
        #+mkcl (:tree ,(translate-logical-pathname "SYS:"))
        #+cmucl (:tree #p"modules:")
@@ -55,19 +55,35 @@
 +                                   "build/trivial-gray-streams/"
 +                                   "lib/acclimation/"
 +                                   "lib/alexandria/"
++                                   "lib/buoy/simulated-floating-point/"
++                                   "lib/buoy/src/64/"
 +                                   "lib/clostrophilia/Code/Package/"
++                                   "lib/clostrum/"
++                                   "lib/clostrum/Basic/"
++                                   "lib/clostrum/Trucler/"
 +                                   "lib/common-macros/Code/"
 +                                   "lib/common-macros/Common-macro-definitions/"
 +                                   "lib/common-macros/Common-macro-definitions/Low/"
 +                                   "lib/concrete-syntax-tree/"
 +                                   "lib/constrictor/Code/"
++                                   "lib/documentation-utils/"
 +                                   "lib/ecclesia/"
 +                                   "lib/eclector/"
++                                   "lib/extrinsicl/"
++                                   "lib/incless/"
++                                   "lib/inravina/"
++                                   "lib/invistra/"
 +                                   "lib/khazern/"
++                                   "lib/maclina/"
 +                                   "lib/trinsic/"
 +                                   "lib/trivial-gray-streams/"
++                                   "lib/trivial-indent/"
 +                                   "lib/trivial-package-locks/"
-+                                   "lib/trivial-with-current-source-form/")
++                                   "lib/trivial-package-local-nicknames/"
++                                   "lib/trivial-with-current-source-form/"
++                                   "lib/trucler/Code/"
++                                   "lib/trucler/Code/Implementations/Native/"
++                                   "lib/trucler/Code/Implementations/Reference/")
 +              :collect `(:directory ,(merge-pathnames directory el:|emacs-cl-root-directory|)))))
    (defun default-user-source-registry ()
      `(:source-registry
