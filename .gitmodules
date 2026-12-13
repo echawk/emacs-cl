@@ -49,3 +49,36 @@
 [submodule "lib/trivial-gray-streams"]
 	path = lib/trivial-gray-streams
 	url = https://github.com/trivial-gray-streams/trivial-gray-streams.git
+[submodule "lib/buoy"]
+	path = lib/buoy
+	url = https://github.com/s-expressionists/Buoy.git
+[submodule "lib/extrinsicl"]
+	path = lib/extrinsicl
+	url = https://github.com/s-expressionists/Extrinsicl.git
+[submodule "lib/maclina"]
+	path = lib/maclina
+	url = https://github.com/s-expressionists/Maclina.git
+[submodule "lib/clostrum"]
+	path = lib/clostrum
+	url = https://github.com/s-expressionists/Clostrum.git
+[submodule "lib/trucler"]
+	path = lib/trucler
+	url = https://github.com/s-expressionists/Trucler.git
+[submodule "lib/incless"]
+	path = lib/incless
+	url = https://github.com/s-expressionists/Incless.git
+[submodule "lib/inravina"]
+	path = lib/inravina
+	url = https://github.com/s-expressionists/Inravina.git
+[submodule "lib/invistra"]
+	path = lib/invistra
+	url = https://github.com/s-expressionists/Invistra.git
+[submodule "lib/documentation-utils"]
+	path = lib/documentation-utils
+	url = https://github.com/Shinmera/documentation-utils.git
+[submodule "lib/trivial-package-local-nicknames"]
+	path = lib/trivial-package-local-nicknames
+	url = https://github.com/phoe/trivial-package-local-nicknames.git
+[submodule "lib/trivial-indent"]
+	path = lib/trivial-indent
+	url = https://github.com/Shinmera/trivial-indent.git
