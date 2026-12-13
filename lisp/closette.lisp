@@ -926,6 +926,8 @@
 ;;; defgeneric
 
 (defvar *short-method-combinations* (make-hash-table :test 'eq))
+(defvar *long-method-combinations* (make-hash-table :test 'eq))
+(defvar *long-method-combination-expander* nil)
 
 (dolist (name '(+ append and list max min nconc or progn))
   (setf (gethash name *short-method-combinations*)
@@ -970,20 +972,17 @@
     (:argument-precedence-order
      (list :argument-precedence-order `',(cdr option)))
     (:method-combination
-     (destructuring-bind (name &optional (order :most-specific-first)) (cdr option)
-       (unless (or (eq name 'standard) (gethash name *short-method-combinations*))
-         (error "Method combination ~S is not supported." name))
-       (unless (member order '(:most-specific-first :most-specific-last))
-         (error "Invalid method combination order ~S." order))
-       (list :method-combination `',(cdr option))))
+     (list :method-combination `',(cdr option)))
     ;; emacs-cl: declarations are accepted and ignored.
     (declare nil)
     (t (list `',(car option) `',(cadr option)))))
 
 (defmacro define-method-combination (name &rest options)
-  ;; Accept long definitions during loading. Using them still signals an error.
   (if (and options (listp (first options)))
-      `',name
+      (if *long-method-combination-expander*
+          (funcall *long-method-combination-expander*
+                   name (first options) (second options) (cddr options))
+          (error "The long method combination expander is unavailable."))
       (destructuring-bind (&key (operator name) identity-with-one-argument documentation)
           options
         (declare (ignore documentation))
@@ -1487,12 +1486,24 @@
         (compile-in-lexical-environment nil `(lambda (,args) ,body))))))
 
 (defun std-compute-effective-method-function (gf methods)
+  (when (null methods)
+    (error "No applicable methods for the generic function ~S." gf))
   (let* ((combination (generic-function-method-combination gf))
+         (long (gethash (first combination) *long-method-combinations*))
          (short-p (not (eq (first combination) 'standard)))
          (around (find-if #'around-method-p methods))
          (primaries (if short-p
                         (remove-if #'around-method-p methods)
                         (remove-if-not #'primary-method-p methods))))
+    (when long
+      (return-from std-compute-effective-method-function
+        (long-combination-function long (rest combination) methods)))
+    (when (and short-p (not (gethash (first combination) *short-method-combinations*)))
+      (error "Unknown method combination ~S." (first combination)))
+    (when (and short-p (rest combination)
+               (not (and (null (cddr combination))
+                         (member (second combination) '(:most-specific-first :most-specific-last)))))
+      (error "Invalid short method combination options ~S." (rest combination)))
     (when (null primaries)
       (error "No primary methods for the~@
              generic function ~S." gf))
@@ -1523,6 +1534,33 @@
                     (funcall (method-function (car primaries)) args next-emfun)
                     (dolist (after reverse-afters)
                       (funcall (method-function after) args nil)))))))))
+
+(defun emit-combination-method (method next-methods args)
+  (if (and (consp method) (eq (first method) 'make-method))
+      (combination-body (second method) args)
+      (let ((next-args (gensym "NEXT-ARGS")))
+        `(funcall (method-function ',method) ,args
+                  ,(when next-methods
+                     `(lambda (,next-args)
+                        ,(emit-combination-method (first next-methods)
+                                                  (rest next-methods)
+                                                  next-args)))))))
+
+(defun combination-body (body args)
+  `(macrolet ((call-method (method &optional next-methods)
+                (emit-combination-method method next-methods ',args)))
+     ,body))
+
+(defun long-combination-function (definition options methods)
+  (destructuring-bind (bind-options . expand) definition
+    (let* ((args (gensym "ARGS"))
+           (qualified-methods (mapcar (lambda (method)
+                                       (cons method (method-qualifiers method)))
+                                     methods))
+           (body (apply expand qualified-methods (apply bind-options options))))
+      (compile-in-lexical-environment
+       nil `(lambda (,args)
+              ,(combination-body body args))))))
 
 ;;; compute an effective method function from a list of primary methods:
 

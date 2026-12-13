@@ -1,0 +1,32 @@
+--- a/package.lisp
++++ b/package.lisp
+@@ -64,7 +64,8 @@
+                #+(or abcl genera) :gray-streams
+                #+mezzano :mezzano.gray
+                #+dotcl :dotcl-gray
+-               #-(or sbcl allegro cmu clisp openmcl lispworks ecl clasp mkcl abcl mocl genera mezzano dotcl clamiga) ...
++               #+emacs-cl :ngray
++               #-(or sbcl allegro cmu clisp openmcl lispworks ecl clasp mkcl abcl mocl genera mezzano dotcl clamiga emacs-cl) ...
+                ,@gray-class-symbols
+                ,@gray-function-symbols)
+               (:export
+--- a/streams.lisp
++++ b/streams.lisp
+@@ -332,3 +332,16 @@
+ ;; deprecated
+ (defclass trivial-gray-stream-mixin () ())
+-
++
++#+emacs-cl
++(progn
++  (defmethod ngray:stream-read-sequence ((s fundamental-input-stream) seq start end)
++    (or-fallback (stream-read-sequence s seq start end)))
++
++  (defmethod ngray:stream-write-sequence ((s fundamental-output-stream) seq start end)
++    (or-fallback (stream-write-sequence s seq start end)))
++
++  (defmethod ngray:stream-file-position ((s fundamental-stream))
++    (stream-file-position s))
++
++  (defmethod (setf ngray:stream-file-position) (position (s fundamental-stream))
++    (setf (stream-file-position s) position)))

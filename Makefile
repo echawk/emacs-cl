@@ -8,19 +8,33 @@ check clean:
 runtime:
 	$(MAKE) -C lisp all COMPILER=$(COMPILER)
 
-libraries: runtime
+libraries: runtime trivial-gray-streams
 	$(MAKE) -C lisp libraries COMPILER=$(COMPILER)
 
 ifneq ($(wildcard asdf/Makefile),)
 libraries: asdf-emcl
 endif
 
-.PHONY: all runtime libraries check clean check-ansi check-sicl asdf-emcl
+.PHONY: all runtime libraries check clean check-ansi check-sicl asdf-emcl trivial-gray-streams
 check-ansi:
 	./bin/emcl-ansi $(ANSI_TEST_FILES)
 
 check-sicl:
 	./bin/emcl --non-interactive --load contrib/check-sicl.lisp
+
+trivial-gray-streams:
+	@set -e; source=lib/trivial-gray-streams; target=build/trivial-gray-streams; \
+	  mkdir -p "$$target"; output=$$(mktemp -d "$$target/staging.XXXXXX"); \
+	  trap 'rm -rf "$$output"' EXIT; \
+	  for file in package.lisp streams.lisp trivial-gray-streams.asd; do \
+	    cp "$$source/$$file" "$$output/$$file"; \
+	  done; \
+	  patch -F 0 -s -d "$$output" -p1 < patches/trivial-gray-streams/emacs-cl.patch; \
+	  for file in package.lisp streams.lisp trivial-gray-streams.asd; do \
+	    if ! cmp -s "$$output/$$file" "$$target/$$file"; then \
+	      mv "$$output/$$file" "$$target/$$file"; \
+	    fi; \
+	  done
 
 asdf-emcl:
 	$(MAKE) -C asdf build/asdf.lisp

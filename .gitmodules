@@ -43,3 +43,9 @@
 [submodule "lib/quaviver"]
 	path = lib/quaviver
 	url = https://github.com/s-expressionists/Quaviver.git
+[submodule "lib/clostrophilia"]
+	path = lib/clostrophilia
+	url = https://github.com/robert-strandh/Clostrophilia.git
+[submodule "lib/trivial-gray-streams"]
+	path = lib/trivial-gray-streams
+	url = https://github.com/trivial-gray-streams/trivial-gray-streams.git

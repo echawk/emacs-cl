@@ -3,3 +3,4 @@
 lisp/.eln/
 emacs-cl-*
 lisp/temporary.lisp
+/build/trivial-gray-streams/

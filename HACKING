@@ -89,12 +89,16 @@ SICL library candidates
 * Ctype is a candidate for TYPEP and SUBTYPEP. Its implementation-specific
   configuration covers class lookup, type expansion, and numeric formats.
   Closette provides the `CLASS` specializer used by Ctype's runtime.
-  Ctype's `BASIC` long-form method combination still needs support.
+  Ctype defines `BASIC` as a long-form method combination with a primary
+  group and an around group. This exercises the Clostrophilia expander
+  and the runtime's effective method dispatch.
   [Ctype reference manual](https://quickref.common-lisp.net/ctype.html)
 * Incless, Inravina, and Invistra provide printing, pretty printing, and
-  FORMAT. The `nontrivial-gray-streams` ASDF adapter and `CL` stream
-  operations support the character-output protocol used by the printer
-  stack. [SICL printer specification](https://metamodular.com/SICL/sicl-specification.pdf#page=20)
+  FORMAT. The `nontrivial-gray-streams` adapter provides the Gray stream
+  base classes and connects their methods to `CL` stream operations.
+  `make trivial-gray-streams` prepares upstream's portable
+  `trivial-gray-streams` system using a compatibility patch.
+  [SICL printer specification](https://metamodular.com/SICL/sicl-specification.pdf#page=20)
 * Quaviver supplies float parsing and printing. The ASDF adapter uses
   Emacs's binary64 representation. Finite numbers, subnormals, and
   signed zero round-trip through the host interface. NaNs use a canonical
@@ -107,10 +111,10 @@ SICL library candidates
   and generic function dispatch. [SICL bootstrap specification](https://metamodular.com/SICL/sicl-specification.pdf#page=108)
   In emacs-cl, Closette can load Clostrophilia's package, metaobject,
   specializer, and slot-definition classes. Its direct slot-definition
-  readers work on an instance created by Closette. With Ecclesia loaded,
-  Clostrophilia's method-group parser and discriminator can generate a
-  long-form method-combination expansion. Effective method dispatch
-  still needs to be connected to that expansion. The upstream class
+  readers work on an instance created by Closette. Startup loads
+  Clostrophilia's long-form method-combination expander from its submodule.
+  `CL:DEFINE-METHOD-COMBINATION` uses it to arrange methods for Closette's
+  effective method dispatcher. The upstream class
   hierarchy starts by defining `COMMON-LISP:T` with the `BUILT-IN-CLASS`
   metaclass, which Closette does not supply. A bootstrap needs a target
   class environment so it can define that hierarchy while the host's
@@ -132,9 +136,12 @@ following entry points.
 | --- | --- |
 | Eclector | Compiled and loaded the reader, readtables and parse-result code. The reader handled a radix literal and a cyclic labeled object. |
 | Quaviver | Compiled and loaded the binary64 adapter. Finite values, subnormals and signed zero round-tripped. |
-| Clostrophilia | Compiled and loaded the specializer and slot-definition classes tested with Closette. The full class hierarchy requires the `BUILT-IN-CLASS` metaclass to define its root class. |
-| Ctype | Compiled and loaded its client and runtime layers. Loading its generic functions requires the long-form `BASIC` method combination. |
-| Incless, Inravina and Invistra | Compiled and loaded the extrinsic printer stack. The FORMAT iteration smoke test raises an unbound compiler register. |
+| Clostrophilia | Startup installs its long-form method-combination expander. The full class hierarchy requires the `BUILT-IN-CLASS` metaclass to define its root class. |
+| Ctype | Compiled and loaded the type implementation and extrinsic interface in a native probe with the host character-range scan limited to ASCII. |
+| Incless, Inravina and Invistra | Compiled and loaded the extrinsic printer stack. The FORMAT iteration probe reached an argument-count error in `FORMAT-AESTHETIC`. |
+| trivial-gray-streams | Patched upstream's implementation selection and verified all 23 Gray dispatch cases, including a separate read-sequence check. |
+| Cyclosis | Candidate for the standard stream dictionary and Gray streams. Its extrinsic system depends on Alexandria and Trinsic. |
+| Consecution | Candidate for standard sequence operations. Its extrinsic system depends on fast-generic-functions and that library's metaobject sealing support. |
 
 These checks exercise library entry points. Run the ANSI suite to measure the
 behavior of the complete implementation, including the host compiler, package

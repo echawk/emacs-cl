@@ -565,6 +565,8 @@
 	     ,@body)))))
 
 (cl:defmacro MULTIPLE-VALUE-BIND (vars form &body body)
+  (unless body
+    (setq body '(nil)))
   (case (length vars)
     (0	`(PROGN ,form ,@body))
     (1	`(LET ((,(first vars) ,form)) ,@body))

@@ -4,6 +4,8 @@
         '(("acclimation")
           ("alexandria")
           ("closer-mop")
+          ("clostrophilia-package"
+           "(member :clostrophilia-method-combination-expander *features*)")
           ("concrete-syntax-tree"
            "(equal '(hello 42) (cst:raw (cst:cst-from-expression '(hello 42))))")
           ("ecclesia" "(ecclesia:proper-list-p '(1 2 3))")
@@ -21,6 +23,29 @@
                  (= (quaviver:bits-float 'double-float 1) least-positive-double-float))")
           ("quaviver/schubfach")
           ("trinsic")
+          ("trivial-gray-streams"
+           "(progn
+              (defclass gray-smoke-output
+                  (trivial-gray-streams:fundamental-character-output-stream)
+                ((target :initarg :target :reader gray-smoke-target)))
+              (defmethod trivial-gray-streams:stream-write-char
+                  ((stream gray-smoke-output) character)
+                (write-char character (gray-smoke-target stream)))
+              (defclass gray-smoke-input
+                  (trivial-gray-streams:fundamental-character-input-stream)
+                ((source :initarg :source :reader gray-smoke-source)))
+              (defmethod trivial-gray-streams:stream-read-char ((stream gray-smoke-input))
+                (read-char (gray-smoke-source stream) nil :eof))
+              (let* ((target (make-string-output-stream))
+                     (output (make-instance 'gray-smoke-output :target target))
+                     (input (make-instance 'gray-smoke-input
+                                           :source (make-string-input-stream \"abc\")))
+                     (buffer (make-string 5)))
+                (and (= (read-sequence buffer input :start 1) 4)
+                     (close input)
+                     (eq (write-sequence buffer output :start 2 :end 4) buffer)
+                     (close output)
+                     (string= (get-output-stream-string target) \"bc\"))))")
           ("trivial-package-locks")
           ("trivial-with-current-source-form")))
       (failures 0))

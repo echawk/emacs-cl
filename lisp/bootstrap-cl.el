@@ -34,6 +34,10 @@
    '("lib/ecclesia/" "packages" "conditions" "condition-reporters-english"
      "argcount" "list-structure" "form" "declarations" "lambda-list-parsing"
      "lambda-list-canonicalization" "destructuring" "canonicalized-destructuring")
+   '("lib/clostrophilia/Code/" "Package/packages"
+     "Method-combination/condition-types" "Method-combination/method-group-specifier"
+     "Method-combination/method-discriminator" "Method-combination/long-form-expansion")
+   '("contrib/" "clostrophilia-emcl")
    '("lib/concrete-syntax-tree/" "packages" "generic-functions" "conditions"
      "utilities" "cst" "cons-cst" "listify" "cstify" "cst-from-expression"
      "quasiquotation" "reconstruct" "declarations" "body" "list-structure"
@@ -43,7 +47,8 @@
 (defconst emacs-cl-preloaded-systems
   '("acclimation" "trivial-package-locks" "trinsic"
     "trivial-with-current-source-form" "closer-mop" "khazern" "khazern-extrinsic"
-    "ecclesia" "concrete-syntax-tree" "nontrivial-gray-streams"))
+    "ecclesia" "clostrophilia-package" "concrete-syntax-tree"
+    "nontrivial-gray-streams"))
 
 (defun emacs-cl-native-capable-p ()
   (and (fboundp 'native-comp-available-p) (native-comp-available-p)))

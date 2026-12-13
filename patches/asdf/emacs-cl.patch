@@ -44,7 +44,7 @@
      (not-implemented-error 'raw-command-line-arguments))
  
    (defun command-line-arguments (&optional (arguments (raw-command-line-arguments)))
-@@ -13394,7 +13398,23 @@
+@@ -13394,7 +13398,26 @@
        :inherit-configuration
        #+mkcl (:tree ,(translate-logical-pathname "SYS:"))
        #+cmucl (:tree #p"modules:")
@@ -52,8 +52,10 @@
 +      #+scl (:tree #p"file://modules/")
 +      #+emacs-cl
 +      ,@(loop :for directory :in '("contrib/"
++                                   "build/trivial-gray-streams/"
 +                                   "lib/acclimation/"
 +                                   "lib/alexandria/"
++                                   "lib/clostrophilia/Code/Package/"
 +                                   "lib/common-macros/Code/"
 +                                   "lib/common-macros/Common-macro-definitions/"
 +                                   "lib/common-macros/Common-macro-definitions/Low/"
@@ -63,6 +65,7 @@
 +                                   "lib/eclector/"
 +                                   "lib/khazern/"
 +                                   "lib/trinsic/"
++                                   "lib/trivial-gray-streams/"
 +                                   "lib/trivial-package-locks/"
 +                                   "lib/trivial-with-current-source-form/")
 +              :collect `(:directory ,(merge-pathnames directory el:|emacs-cl-root-directory|)))))

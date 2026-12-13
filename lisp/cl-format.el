@@ -223,9 +223,22 @@
 
 ;;; Layout Control ----------------------------------------
 
-;;; TODO: ~T
-(define-format-directive 84 (stream state atp colonp)			; ~T
-  nil)
+(define-format-directive 84 (stream state atp colonp &OPTIONAL column increment) ; ~T
+  (when (and (printing-p state) (gray-output-stream-p stream) (not colonp))
+    (let* ((column (or column 1))
+           (increment (or increment 1))
+           (current (gray-open-stream-call "STREAM-LINE-COLUMN" stream))
+           (target (cond
+                    ((null current) (unless atp column))
+                    (atp (let ((minimum (+ current column)))
+                           (+ minimum (if (zerop increment) 0
+                                        (mod (- minimum) increment)))))
+                    ((< current column) column)
+                    ((zerop increment) current)
+                    (t (+ current (- increment (mod (- current column) increment)))))))
+      (unless (and target (gray-open-stream-call "STREAM-ADVANCE-TO-COLUMN" stream target))
+        (dotimes (i (if current (- target current) (if atp column 2)))
+          (WRITE-CHAR (ch 32) stream))))))
 
 ;;; TODO: ~<
 (define-format-directive 60 (stream state atp colonp)			; ~<
@@ -393,8 +406,13 @@
 		       (colonp nil)
 		       (parameters nil))
 		   (setq char (next-char state))
-		   (while (FIND char "0123456789")
-		     (setq char (next-char state)))
+		   (let ((number nil))
+		     (while (FIND char "0123456789,")
+		       (if (ch= char 44)
+			   (progn (push number parameters) (setq number nil))
+			 (setq number (+ (* (or number 0) 10) (- (CHAR-CODE char) 48))))
+		       (setq char (next-char state)))
+		     (when number (push number parameters)))
 		   (while (FIND char ":@")
 		     (cond
 		       ((ch= char 58)	(setq colonp t))
@@ -404,7 +422,9 @@
 				      *format-directives*)))
 		     (if (null fn)
 			 (ERROR "Uknown FORMAT directive ~~~A" char)
-			 (apply fn stream state atp colonp parameters)))))
+			 (apply fn stream state atp colonp
+                                (when (eq (char-upcase-code char) 84)
+                                  (nreverse parameters)))))))
 		((printing-p state)
 		 (WRITE-CHAR char stream)))))))
     (if stream-designator

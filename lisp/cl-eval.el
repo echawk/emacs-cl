@@ -412,7 +412,7 @@
       (when (eq (first decl) 'SPECIAL)
 	(dolist (var (rest decl))
 	  (setq var-info (acons var :special var-info))
-	  (setq lexicals (delq var lexicals)))))
+	  (setq lexicals (remq var lexicals)))))
     (setq var-info (reduce (lambda (env var) (acons var :lexical env))
 			   lexicals
 			   :initial-value var-info))

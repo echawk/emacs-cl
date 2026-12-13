@@ -699,6 +699,16 @@
            5)
   (6 12))
 
+(deftest "multiple-value-bind initializes and restores special variables"
+  (let ((*multiple-bind-test* :outer))
+    (declare (special *multiple-bind-test*))
+    (list (multiple-value-bind (local *multiple-bind-test*)
+              (values :lexical :inner)
+            (declare (special *multiple-bind-test*))
+            (list local *multiple-bind-test*))
+          *multiple-bind-test*))
+  ((:lexical :inner) :outer))
+
 (deftest "symbol-macrolet"
   (symbol-macrolet ((x y))
     (let ((y nil))
@@ -1234,6 +1244,25 @@
 (deftest "short method combination dispatch"
   (list (combined-method 0) (combined-method :symbol))
   ((:general) (:around :general :specific)))
+
+(define-method-combination grouped-method-test (operator)
+    ((around (:around)) (primary () :required t))
+  (let ((form `(,operator ,@(mapcar (lambda (method) `(call-method ,method)) primary))))
+    (if around
+        `(call-method ,(first around) (,@(rest around) (make-method ,form)))
+        form)))
+
+(defgeneric grouped-method (object)
+  (:method-combination grouped-method-test append))
+
+(defmethod grouped-method ((object t)) (list object))
+(defmethod grouped-method ((object symbol)) (list :specific))
+(defmethod grouped-method :around ((object symbol))
+  (cons :around (call-next-method :replacement)))
+
+(deftest "Clostrophilia expands long method combinations"
+  (list (grouped-method 1) (grouped-method :original))
+  ((1) (:around :specific :replacement)))
 
 (defun ordinary-function-for-generic-test () :ordinary)
 
