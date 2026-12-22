@@ -1647,6 +1647,62 @@
 (defmacro foo2 (&whole w x) `(cons ',x ',w))
 (defmacro foo3 (&rest x) `',x)
 
+(deftest "malformed tokens and macro characters are reader errors"
+  (remove :reader-error
+          '("." "(.)" "(a .)" "(. b)" "(a . b c)" "#(1 . 2)" "..." "a:b:c" "a:"
+            "::a" "cl::" "no-such-package:a" "cl:no-such-symbol" ")" "," "#)"
+            "#<" "# " "#2*011" "#1*" "#*012" "#:a:b" "1/0" "1e999" "#\\foo"
+            "#1(1 2)" "#2r3" "#1#" "#1=#1#")
+          :key (lambda (string)
+                 (handler-case (read-from-string string)
+                   (reader-error (c)
+                     (if (streamp (stream-error-stream c)) :reader-error c)))))
+  nil)
+
+(deftest "tokens keep escaped characters out of case conversion and syntax"
+  (let ((*readtable* (copy-readtable nil)))
+    (flet ((names (case)
+             (setf (readtable-case *readtable*) case)
+             (mapcar (lambda (string)
+                       (symbol-name (read-from-string string)))
+                     '("abc" "ABC" "aBc" "a|b|c" "\\abc" "||" "|.|" "1\\2"))))
+      (let ((results (mapcar #'names '(:invert :downcase :preserve :upcase))))
+        (append results
+                (list (multiple-value-list (read-from-string "abc def"))
+                      (multiple-value-list
+                       (read-from-string "abc def" t nil
+                                         :preserve-whitespace t))
+                      (read-from-string "(a . |.|)")
+                      (read-from-string "#|a#|b|#|# 5"))))))
+  (("ABC" "abc" "aBc" "AbC" "aBC" "" "." "12")
+   ("abc" "abc" "abc" "abc" "abc" "" "." "12")
+   ("abc" "ABC" "aBc" "abc" "abc" "" "." "12")
+   ("ABC" "ABC" "ABC" "AbC" "aBC" "" "." "12")
+   (abc 4) (abc 3) (a . |.|) 5))
+
+(deftest "copying syntax copies macro and dispatch functions"
+  (let ((*readtable* (copy-readtable nil)))
+    (set-syntax-from-char #\! #\#)
+    (set-syntax-from-char #\% #\')
+    (set-dispatch-macro-character #\! #\z
+                                  (lambda (stream char n)
+                                    (declare (ignore stream))
+                                    (list char n)))
+    (list (read-from-string "!12Z") (read-from-string "!(1 2)")
+          (read-from-string "%a")
+          (get-dispatch-macro-character #\# #\Z)
+          (get-macro-character #\a)
+          (handler-case (get-dispatch-macro-character #\a #\b)
+            (error () :not-dispatching))))
+  ((#\Z 12) #(1 2) (quote a) nil nil :not-dispatching))
+
+(deftest "labels in nested and circular structure"
+  (let ((x (read-from-string "#1=(a #2=(b #2# . #1#) #(#1#) #2#)")))
+    (list (eq x (cddr (second x))) (eq (second x) (second (second x)))
+          (eq x (aref (third x) 0)) (eq (second x) (fourth x))
+          (read-from-string "(#1=(nil) #1#)")))
+  (#t #t #t #t ((nil) (nil))))
+
 (deftest "destructuring binds sequentially and checks its argument"
   (let ((outer 5))
     (list

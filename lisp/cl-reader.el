@@ -1,4 +1,4 @@
-;;;; -*- mode: emacs-lisp; lexical-binding: nil -*-
+;;;; -*- mode: emacs-lisp; lexical-binding: t -*-
 ;;;
 ;;; Copyright (C) 2003, 2004 Lars Brinkhoff.
 ;;; This file implements operators in chapter 23, Reader.
@@ -8,207 +8,263 @@
 (defvar *backquote-level* 0)
 
 (DEFSTRUCT (READTABLE (:predicate READTABLEP) (:copier nil))
-  CASE
+  case-mode
   SYNTAX-TYPE
   MACRO-TABLE
+  ;; Maps codes of dispatching macro characters to tables which map codes
+  ;; of subcharacters to functions.
   DISPATCH-TABLE)
+
+(defun READTABLE-CASE (readtable)
+  (unless (READTABLEP readtable)
+    (type-error readtable 'READTABLE))
+  (READTABLE-case-mode readtable))
+
+(defun set-readtable-case (readtable mode)
+  (unless (READTABLEP readtable)
+    (type-error readtable 'READTABLE))
+  (let ((modes (list (kw UPCASE) (kw DOWNCASE) (kw PRESERVE) (kw INVERT))))
+    (unless (memq mode modes)
+      (type-error mode `(MEMBER ,@modes))))
+  (setf (READTABLE-case-mode readtable) mode))
+
+(defsetf READTABLE-CASE set-readtable-case)
+
+(DEFSETF READTABLE-CASE set-readtable-case)
 
 (defun* COPY-READTABLE (&optional (from *READTABLE*) to)
   (unless from
     (setq from *standard-readtable*))
   (unless to
     (setq to (MAKE-READTABLE)))
-  (setf (READTABLE-CASE to) (READTABLE-CASE from))
+  (setf (READTABLE-case-mode to) (READTABLE-case-mode from))
   (setf (READTABLE-SYNTAX-TYPE to)
 	(copy-sequence (READTABLE-SYNTAX-TYPE from)))
   (setf (READTABLE-MACRO-TABLE to)
 	(copy-sequence (READTABLE-MACRO-TABLE from)))
   (setf (READTABLE-DISPATCH-TABLE to)
-	(let ((hash (make-hash-table :test #'equal)))
-	  (maphash (lambda (key val) (setf (gethash key hash) val))
+	(let ((tables (make-hash-table)))
+	  (maphash (lambda (code table)
+		     (puthash code (copy-hash-table table) tables))
 		   (READTABLE-DISPATCH-TABLE from))
-	  hash))
+	  tables))
   to)
 
 (cl:defun MAKE-DISPATCH-MACRO-CHARACTER (char &OPTIONAL non-terminating-p
 					      (readtable *READTABLE*))
-  (SET-MACRO-CHARACTER char #'dispatch-reader non-terminating-p readtable)
+  (SET-MACRO-CHARACTER char 'dispatch-reader non-terminating-p readtable)
+  (puthash (CHAR-CODE char) (make-hash-table)
+	   (READTABLE-DISPATCH-TABLE readtable))
   T)
 
-(defun* read-token (stream)
-  (let (char
-	(escape nil)
-	(package nil)
-	(colons 0)
-	(token nil))
-    (tagbody
-      STEP-1
-       (setq char (READ-CHAR stream t nil t))
+(defun reader-error (stream control &rest arguments)
+  (ERROR 'SIMPLE-READER-ERROR (kw STREAM) stream
+	 (kw FORMAT-CONTROL) control (kw FORMAT-ARGUMENTS) arguments))
 
-      (case (char-syntx char)
-	(:whitespace
-	 (go STEP-1))
-	((:terminating-macro :non-terminating-macro)
-	 (let* ((fn (GET-MACRO-CHARACTER char))
-		(list (MULTIPLE-VALUE-LIST (FUNCALL fn stream char))))
-	   (return-from read-token (cl:values (first list)))))
-	(:single-escape
-	 (setq escape t)
-	 (setq char (READ-CHAR stream T nil T))
-	 (setq token (concat token (list (CHAR-CODE char))))
-	 (go STEP-8))
-	(:multiple-escape
-	 (go STEP-9))
-	(:constituent
-	 (setq char (char-convert-case char))))
+;;; A token is read into a list of character codes.  An escaped character
+;;; is represented by the lognot of its code, and an opening multiple
+;;; escape by nil, so that || isn't mistaken for the lack of a token.
 
-      STEP-8a
-      (cond
-	((ch= char 58)
-	 (incf colons)
-	 (when (or (and package (not (zerop (length token))))
-		   (> colons 2))
-	   (ERROR 'READER-ERROR))
-	 (if (= colons 1)
-	     (setq package token))
-	 (setq escape nil)
-	 (setq token nil))
-	(t
-	 (setq token (concat token (list (CHAR-CODE char))))))
-      STEP-8
-      (setq char (READ-CHAR stream nil nil T))
-      (when (null char)
-	(go STEP-10))
+(defun read-token-codes (stream codes preserve-whitespace)
+  "Read the rest of a token.  CODES are those read so far, in reverse."
+  (let ((char nil)
+	(done nil))
+    (while (not (or done
+		    (eq (setq char (READ-CHAR stream nil :eof T)) :eof)))
       (case (char-syntx char)
 	((:constituent :non-terminating-macro)
-	 (setq char (char-convert-case char))
-	 (go STEP-8a))
+	 (push (CHAR-CODE char) codes))
 	(:single-escape
-	 (setq escape t)
-	 (setq char (READ-CHAR stream T nil T))
-	 (setq token (concat token (list (CHAR-CODE char))))
-	 (go STEP-8))
+	 (push (lognot (CHAR-CODE (READ-CHAR stream T nil T))) codes))
 	(:multiple-escape
-	 (go STEP-9))
-	(:terminating-macro
-	 (UNREAD-CHAR char stream)
-	 (go STEP-10))
-	(:whitespace
-	 (UNREAD-CHAR char stream)
-	 (go STEP-10)))
-
-      STEP-9
-      (setq escape t)
-      (setq char (READ-CHAR stream nil nil T))
-      (when (null char)
-	(ERROR 'READER-ERROR))
-      (case (char-syntx char)
-	((:constituent :non-terminating-macro :terminating-macro :whitespace)
-	 (setq token (concat token (list (CHAR-CODE char))))
-	 (go STEP-9))
-	(:single-escape
-	 (setq char (READ-CHAR stream T nil T))
-	 (setq token (concat token (list (CHAR-CODE char))))
-	 (go STEP-9))
-	(:multiple-escape
-	 (when (null token)
-	   (setq token ""))
-	 (go STEP-8)))
-
-      STEP-10
-      (cl:values package colons token escape))))
-
-(defun* read1 (stream eof-error-p eof-value recursive-p preserve-whitespace
-	       &optional return-when-nothing)
-  (let (char
-	(escape nil)
-	(package nil)
-	(colons 0)
-	(token nil))
-    (tagbody
-      STEP-1
-       (setq char (READ-CHAR stream eof-error-p eof-value recursive-p))
-       (when (EQL char eof-value)
-	 (return-from read1 eof-value))
-
-      (case (char-syntx char)
-	(:whitespace
-	 (go STEP-1))
-	((:terminating-macro :non-terminating-macro)
-	 (let* ((fn (GET-MACRO-CHARACTER char))
-		(list (MULTIPLE-VALUE-LIST (FUNCALL fn stream char))))
-	   (if (null list)
-	       (if return-when-nothing
-		   (return-from read1 (cl:values nil t))
-		   (go STEP-1))
-	       (return-from read1 (cl:values (first list))))))
-	(:single-escape
-	 (setq escape t)
-	 (setq char (READ-CHAR stream T nil T))
-	 (setq token (concat token (list (CHAR-CODE char))))
-	 (go STEP-8))
-	(:multiple-escape
-	 (go STEP-9))
-	(:constituent
-	 (setq char (char-convert-case char))))
-
-      STEP-8a
-      (cond
-	((ch= char 58)
-	 (incf colons)
-	 (when (or (and package (not (zerop (length token))))
-		   (> colons 2))
-	   (ERROR 'READER-ERROR))
-	 (if (= colons 1)
-	     (setq package token))
-	 (setq escape nil)
-	 (setq token nil))
+	 (push nil codes)
+	 (while (not (eq (char-syntx (setq char (READ-CHAR stream T nil T)))
+			 :multiple-escape))
+	   (when (eq (char-syntx char) :single-escape)
+	     (setq char (READ-CHAR stream T nil T)))
+	   (push (lognot (CHAR-CODE char)) codes)))
 	(t
-	 (setq token (concat token (list (CHAR-CODE char))))))
-      STEP-8
-      (setq char (READ-CHAR stream nil nil T))
-      (when (null char)
-	(go STEP-10))
-      (case (char-syntx char)
-	((:constituent :non-terminating-macro)
-	 (setq char (char-convert-case char))
-	 (go STEP-8a))
-	(:single-escape
-	 (setq escape t)
-	 (setq char (READ-CHAR stream T nil T))
-	 (setq token (concat token (list (CHAR-CODE char))))
-	 (go STEP-8))
-	(:multiple-escape
-	 (go STEP-9))
-	(:terminating-macro
-	 (UNREAD-CHAR char stream)
-	 (go STEP-10))
-	(:whitespace
-	 (when preserve-whitespace
+	 (when (or preserve-whitespace
+		   (not (eq (char-syntx char) :whitespace)))
 	   (UNREAD-CHAR char stream))
-	 (go STEP-10)))
+	 (setq done t))))
+    (nreverse codes)))
 
-      STEP-9
-      (setq escape t)
-      (setq char (READ-CHAR stream nil nil T))
-      (when (null char)
-	(ERROR 'READER-ERROR))
-      (case (char-syntx char)
-	((:constituent :non-terminating-macro :terminating-macro :whitespace)
-	 (setq token (concat token (list (CHAR-CODE char))))
-	 (go STEP-9))
-	(:single-escape
-	 (setq char (READ-CHAR stream T nil T))
-	 (setq token (concat token (list (CHAR-CODE char))))
-	 (go STEP-9))
-	(:multiple-escape
-	 (when (null token)
-	   (setq token ""))
-	 (go STEP-8)))
+(defun token-escaped-p (codes)
+  (let ((escaped nil))
+    (while (and codes (not escaped))
+      (let ((code (pop codes)))
+	(setq escaped (or (null code) (< code 0)))))
+    escaped))
 
-      STEP-10
-      (unless *READ-SUPPRESS*
-	(return-from read1 (process-token package colons token escape))))))
+(defun token-string (codes)
+  "The characters of a token, after the readtable's case conversion."
+  (let* ((case (READTABLE-CASE *READTABLE*))
+	 (convert
+	  (cond
+	    ((eq case (kw UPCASE))	#'char-code-upcase)
+	    ((eq case (kw DOWNCASE))	#'char-code-downcase)
+	    ((eq case (kw INVERT))
+	     ;; Invert only if all unescaped letters have the same case.
+	     (let ((upper nil) (lower nil))
+	       (dolist (code codes)
+		 (when (and code (>= code 0))
+		   (unless (eq code (char-code-downcase code)) (setq upper t))
+		   (unless (eq code (char-code-upcase code)) (setq lower t))))
+	       (cond
+		 ((and upper lower)	nil)
+		 (upper			#'char-code-downcase)
+		 (lower			#'char-code-upcase))))))
+	 (result nil))
+    (dolist (code codes)
+      (cond
+	((null code))
+	((< code 0)	(push (lognot code) result))
+	(convert	(push (funcall convert code) result))
+	(t		(push code result))))
+    (concat (nreverse result))))
+
+(defun char-code-upcase (code)
+  (if (< code 128)
+      (if (<= 97 code 122) (- code 32) code)
+      (CHAR-CODE (CHAR-UPCASE (CODE-CHAR code)))))
+
+(defun char-code-downcase (code)
+  (if (< code 128)
+      (if (<= 65 code 90) (+ code 32) code)
+      (CHAR-CODE (CHAR-DOWNCASE (CODE-CHAR code)))))
+
+(defconst dot-token (make-symbol "DOT-TOKEN"))
+
+(defun process-token (codes stream)
+  "Return the object which a token stands for, or dot-token."
+  (cond
+    ((and (memq 46 codes) (cl-every (lambda (code) (eq code 46)) codes))
+     (when (rest codes)
+       (reader-error stream "A token consists of only dots."))
+     dot-token)
+    ;; Characters with the constituent trait "invalid".
+    ((cl-find-if (lambda (code) (memq code '(8 9 10 12 13 32 127))) codes)
+     (reader-error stream "A token contains an invalid character."))
+    ((memq 58 codes)
+     (qualified-symbol codes stream))
+    (t
+     (let ((string (token-string codes)))
+       (or (and (not (token-escaped-p codes))
+		(parse-number string stream))
+	   (cl:values (INTERN string *PACKAGE*)))))))
+
+(defun qualified-symbol (codes stream)
+  (let ((prefix nil)
+	(colons 0))
+    (while (not (eq (first codes) 58))
+      (push (pop codes) prefix))
+    (while (eq (first codes) 58)
+      (pop codes)
+      (setq colons (1+ colons)))
+    (when (or (> colons 2) (memq 58 codes)
+	      (and (null prefix) (> colons 1)))
+      (reader-error stream "A token has too many colons."))
+    (when (null codes)
+      (reader-error stream "A token ends with a colon."))
+    (let* ((name (token-string codes))
+	   (package-name (token-string (nreverse prefix)))
+	   (package (cond
+		      ((null prefix)
+		       *keyword-package*)
+		      ((FIND-PACKAGE package-name))
+		      (t
+		       (reader-error stream "There's no package named ~S."
+				     package-name)))))
+      ;; Ordinary Common Lisp tokens are upcased.  For an unescaped
+      ;; qualified EL name, prefer the conventional lowercase Emacs spelling
+      ;; when that name exists in the host obarray.
+      (when (and (eq package *emacs-lisp-package*)
+		 (not (token-escaped-p codes)))
+	(let ((lower (downcase name)))
+	  (when (or (intern-soft lower) (equal lower "nil"))
+	    (setq name lower))))
+      (MULTIPLE-VALUE-BIND (symbol status) (FIND-SYMBOL name package)
+	(cond
+	  ((or (eq status kw:EXTERNAL) (> colons 1) (null prefix)
+	       (eq package *emacs-lisp-package*))
+	   (if status
+	       symbol
+	       (cl:values (INTERN name package))))
+	  ((and status (eq package *PACKAGE*))
+	   symbol)
+	  (t
+	   (reader-error stream "There's no external symbol named ~S in ~A."
+			 name (PACKAGE-NAME package))))))))
+
+(defun read1 (stream eof-error-p eof-value recursive-p preserve-whitespace
+	      &optional in-list)
+  "Read an object.  If IN-LIST is true, a second value of t says that a
+macro character didn't return an object, and the object may be dot-token."
+  (let ((done nil)
+	(nothing nil)
+	(object nil)
+	char)
+    (while (not done)
+      (setq char (READ-CHAR stream nil :eof recursive-p)
+	    done t)
+      (case (if (eq char :eof) :eof (char-syntx char))
+	(:eof
+	 (setq object (end-of-file (input-stream stream)
+				   eof-error-p eof-value)))
+	(:whitespace
+	 (setq done nil))
+	((:terminating-macro :non-terminating-macro)
+	 (let ((values (MULTIPLE-VALUE-LIST
+			(FUNCALL (aref (READTABLE-MACRO-TABLE *READTABLE*)
+				       (CHAR-CODE char))
+				 stream char))))
+	   (cond
+	     (values	(setq object (first values)))
+	     (in-list	(setq nothing t))
+	     (t		(setq done nil)))))
+	(t
+	 (let ((codes (read-token-codes
+		       stream
+		       (case (char-syntx char)
+			 (:constituent
+			  (list (CHAR-CODE char)))
+			 (t
+			  (UNREAD-CHAR char stream)
+			  nil))
+		       preserve-whitespace)))
+	   (unless *READ-SUPPRESS*
+	     (setq object (process-token codes stream))
+	     (when (and (eq object dot-token) (not in-list))
+	       (reader-error stream "A dot isn't inside a list.")))))))
+    (cl:values object nothing)))
+
+(defun read-list (stream delimiter dot-allowed)
+  "Read objects until the character DELIMITER.  Return a list of them, which
+may be dotted if DOT-ALLOWED is true."
+  (let ((list nil)
+	(tail nil)
+	(dot nil)
+	(stream (input-stream stream)))
+    (while (not (CHAR= (PEEK-CHAR T stream T nil T) delimiter))
+      (MULTIPLE-VALUE-BIND (object nothing) (read1 stream T nil T T t)
+	(cond
+	  ((or nothing *READ-SUPPRESS*))
+	  ((eq object dot-token)
+	   (unless (and dot-allowed list (null dot))
+	     (reader-error stream "A dot is in the wrong place."))
+	   (setq dot :read-tail))
+	  ((null dot)
+	   (push object list))
+	  ((eq dot :read-tail)
+	   (setq tail object
+		 dot :done))
+	  (t
+	   (reader-error stream "More than one object follows a dot.")))))
+    (READ-CHAR stream T nil T)
+    (when (eq dot :read-tail)
+      (reader-error stream "Nothing follows a dot."))
+    (nconc (nreverse list) tail)))
 
 (defmacro* let-unless (condition bindings &body body)
   `(if ,condition
@@ -232,16 +288,10 @@
      (unless *READ-SUPPRESS*
        ,@body)))
 
-(defun* READ-DELIMITED-LIST (delimiter &optional (stream *STANDARD-INPUT*)
-			                         recursive-p)
-  (do ((list nil)
-       (char (PEEK-CHAR T stream T nil recursive-p)
-	     (PEEK-CHAR T stream T nil recursive-p)))
-      ((CHAR= char delimiter)
-       (READ-CHAR stream t nil recursive-p)
-       (nreverse list))
-    (unless-read-suppress-let (object (READ stream t nil recursive-p))
-      (push object list))))
+(defun* READ-DELIMITED-LIST (delimiter &optional stream recursive-p)
+  (let-unless recursive-p
+	    ((*sharp-equal-table* (make-hash-table :test #'equal)))
+    (cl:values (read-list stream delimiter nil))))
 
 (cl:defun READ-FROM-STRING (string &OPTIONAL (eof-error-p T) eof-value
 			           &KEY (START 0) END PRESERVE-WHITESPACE)
@@ -251,25 +301,33 @@
 		   (READ stream eof-error-p eof-value))
 	       (STREAM-position stream))))
 
-;;; READTABLE-CASE defined by defstruct.
-
 ;;; READTABLEP defined by defstruct.
+
+(defun dispatch-table (char readtable)
+  (or (gethash (CHAR-CODE char)
+	       (READTABLE-DISPATCH-TABLE (or readtable *standard-readtable*)))
+      (ERROR "~S isn't a dispatching macro character." char)))
 
 (defun* SET-DISPATCH-MACRO-CHARACTER (disp-char sub-char new-function
 				      &optional (readtable *READTABLE*))
-  (let ((string (concat (list (CHAR-CODE disp-char) (CHAR-CODE sub-char)))))
-    (setf (gethash string (READTABLE-DISPATCH-TABLE readtable))
-	  new-function))
-  T)
+  (when (DIGIT-CHAR-P sub-char)
+    (ERROR "The digit ~S can't be a subcharacter." sub-char))
+  (puthash (CHAR-CODE (CHAR-UPCASE sub-char)) new-function
+	   (dispatch-table disp-char readtable))
+  (cl:values T))
 
 (defun* GET-DISPATCH-MACRO-CHARACTER (disp-char sub-char
 				      &optional (readtable *READTABLE*))
-  (let ((string (concat (list (CHAR-CODE disp-char) (CHAR-CODE sub-char)))))
-    (gethash string (READTABLE-DISPATCH-TABLE readtable))))
+  (let ((table (dispatch-table disp-char readtable)))
+    (cl:values (if (DIGIT-CHAR-P sub-char)
+		   nil
+		   (gethash (CHAR-CODE (CHAR-UPCASE sub-char)) table)))))
 
 (defun* SET-MACRO-CHARACTER (char new-function
 			     &optional non-terminating-p
 			               (readtable *READTABLE*))
+  (unless readtable
+    (setq readtable *standard-readtable*))
   (setf (aref (READTABLE-MACRO-TABLE readtable) (CHAR-CODE char)) new-function)
   (setf (aref (READTABLE-SYNTAX-TYPE readtable) (CHAR-CODE char))
 	(if non-terminating-p
@@ -277,18 +335,35 @@
 	    :terminating-macro))
   T)
 
-(defun* char-syntx (char &optional (readtable *READTABLE*))
-  (aref (READTABLE-SYNTAX-TYPE readtable) (CHAR-CODE char)))
+(defun char-syntx (char &optional readtable)
+  (aref (READTABLE-SYNTAX-TYPE (or readtable *READTABLE*)) (CHAR-CODE char)))
 
 (defun* GET-MACRO-CHARACTER (char &optional (readtable *READTABLE*))
-  (cl:values (aref (READTABLE-MACRO-TABLE readtable) (CHAR-CODE char))
-	     (eq (char-syntx char readtable) :non-terminating-macro)))
+  (unless readtable
+    (setq readtable *standard-readtable*))
+  (if (memq (char-syntx char readtable)
+	    '(:terminating-macro :non-terminating-macro))
+      (cl:values (aref (READTABLE-MACRO-TABLE readtable) (CHAR-CODE char))
+		 (if (eq (char-syntx char readtable) :non-terminating-macro)
+		     'T
+		     nil))
+      (cl:values nil nil)))
 
 (defun* SET-SYNTAX-FROM-CHAR (to-char from-char
 			      &optional (to-readtable *READTABLE*)
-			                (from-readtable *standard-readtable*))
-  (setf (aref (READTABLE-SYNTAX-TYPE to-readtable) (CHAR-CODE to-char))
-	(char-syntx from-char from-readtable))
+			                from-readtable)
+  (let ((from-readtable (or from-readtable *standard-readtable*))
+	(to (CHAR-CODE to-char))
+	(from (CHAR-CODE from-char)))
+    (aset (READTABLE-SYNTAX-TYPE to-readtable) to
+	  (aref (READTABLE-SYNTAX-TYPE from-readtable) from))
+    (aset (READTABLE-MACRO-TABLE to-readtable) to
+	  (aref (READTABLE-MACRO-TABLE from-readtable) from))
+    (let ((table (gethash from (READTABLE-DISPATCH-TABLE from-readtable))))
+      (if table
+	  (puthash to (copy-hash-table table)
+		   (READTABLE-DISPATCH-TABLE to-readtable))
+	  (remhash to (READTABLE-DISPATCH-TABLE to-readtable)))))
   T)
 
 (cl:defmacro WITH-STANDARD-IO-SYNTAX (&body body)
@@ -332,14 +407,17 @@
     (setf (READTABLE-SYNTAX-TYPE readtable) (make-char-table nil :constituent))
 
     (do-plist (char type '(32 :whitespace
+			   9 :whitespace
+			   10 :whitespace
+			   12 :whitespace
+			   13 :whitespace
 			   92 :single-escape
 			   124 :multiple-escape))
       (setf (aref (READTABLE-SYNTAX-TYPE readtable) char) type))
 
-    (dolist (char (mapcar #'CODE-CHAR '(9 10 12 13)))
-      (SET-SYNTAX-FROM-CHAR char (ch 32) readtable readtable))
 
     (setf (READTABLE-MACRO-TABLE readtable) (make-char-table nil))
+    (setf (READTABLE-DISPATCH-TABLE readtable) (make-hash-table))
     (MAKE-DISPATCH-MACRO-CHARACTER (ch 35) T readtable)
 
     (do-plist (char fn (list (ch 34) #'double-quote-reader
@@ -351,38 +429,32 @@
 			     (ch 96) #'backquote-reader))
       (SET-MACRO-CHARACTER char fn nil readtable))
 
-    (setf (READTABLE-DISPATCH-TABLE readtable) (make-hash-table :test #'equal))
-
     (do-plist (char fn (list 92 #'sharp-backslash-reader
 			     39 #'sharp-quote-reader
 			     40 #'sharp-left-paren-reader
 			     42 #'sharp-asterisk-reader
 			     58 #'sharp-colon-reader
 			     46 #'sharp-dot-reader
-			     98 #'sharp-b-reader
 			     66 #'sharp-b-reader
-			     111 #'sharp-o-reader
 			     79 #'sharp-o-reader
-			     120 #'sharp-x-reader
 			     88 #'sharp-x-reader
-			     114 #'sharp-r-reader
 			     82 #'sharp-r-reader
-			     99 #'sharp-c-reader
 			     67 #'sharp-c-reader
-			     97 #'sharp-a-reader
 			     65 #'sharp-a-reader
-			     115 #'sharp-s-reader
 			     83 #'sharp-s-reader
-			     112 #'sharp-p-reader
 			     80 #'sharp-p-reader
 			     61 #'sharp-equal-reader
 			     35 #'sharp-sharp-reader
 			     43 #'sharp-plus-reader
 			     45 #'sharp-minus-reader
 			     124 #'sharp-bar-reader
-			     60 #'sharp-less-reader
-			     32 #'sharp-space-reader
-			     41 #'sharp-right-paren-reader))
+			     60 #'sharp-invalid-reader
+			     41 #'sharp-invalid-reader
+			     32 #'sharp-invalid-reader
+			     9 #'sharp-invalid-reader
+			     10 #'sharp-invalid-reader
+			     12 #'sharp-invalid-reader
+			     13 #'sharp-invalid-reader))
       (SET-DISPATCH-MACRO-CHARACTER (ch 35) (CODE-CHAR char) fn readtable))
 
     readtable))
@@ -402,57 +474,44 @@
 
 
 (defun dispatch-reader (stream char1)
-  (do* ((param nil)
-	(char (READ-CHAR stream T nil T) (READ-CHAR stream T nil T))
-	(digit (DIGIT-CHAR-P char 10) (DIGIT-CHAR-P char 10)))
-      ((not digit)
-       (let ((fn (GET-DISPATCH-MACRO-CHARACTER char1 char)))
-	 (cond
-	   (fn			(FUNCALL fn stream char param))
-	   (*READ-SUPPRESS*	(cl:values))
-	   (t			nil))))
-    (setq param (binary+ (binary* (or param 0) 10) digit))))
+  (let ((param nil)
+	(digit nil)
+	char)
+    (while (setq char (READ-CHAR stream T nil T)
+		 digit (DIGIT-CHAR-P char 10))
+      (setq param (+ (* (or param 0) 10) digit)))
+    (let ((fn (GET-DISPATCH-MACRO-CHARACTER char1 char)))
+      (cond
+	(fn			(FUNCALL fn stream char param))
+	(*READ-SUPPRESS*	(cl:values))
+	(t			(reader-error stream "~A~A isn't defined."
+					      char1 char))))))
 
 (defun double-quote-reader (stream double-quote-char)
-  (do ((string "")
-       (char (READ-CHAR stream T nil T) (READ-CHAR stream T nil T)))
-      ((CHAR= char double-quote-char)
-       (cl:values (if *READ-SUPPRESS* nil string)))
-    (when (eq (char-syntx char) :single-escape)
-      (setq char (READ-CHAR stream T nil T)))
-    (unless *READ-SUPPRESS*
-      (setq string (concat string (list (CHAR-CODE char)))))))
+  (let ((codes nil)
+	(end (CHAR-CODE double-quote-char))
+	char)
+    (while (not (eq (CHAR-CODE (setq char (READ-CHAR stream T nil T))) end))
+      (when (eq (char-syntx char) :single-escape)
+	(setq char (READ-CHAR stream T nil T)))
+      (unless *READ-SUPPRESS*
+	(push (CHAR-CODE char) codes)))
+    (cl:values (if *READ-SUPPRESS* nil (concat (nreverse codes))))))
 
 (defun quote-reader (stream ch)
   (let ((object (READ stream T nil T)))
     (unless *READ-SUPPRESS*
       (cl:values (list 'QUOTE object)))))
 
-(defun* left-paren-reader (stream char)
-  (do ((list nil)
-       (char (PEEK-CHAR T stream) (PEEK-CHAR T stream)))
-      ((ch= char 41)
-       (READ-CHAR stream)
-       (cl:values (nreverse list)))
-    (MULTIPLE-VALUE-BIND (object nothingp) (read1 stream t nil t t t)
-      (unless (or *READ-SUPPRESS* nothingp)
-	(if (and (symbolp object) (string= (SYMBOL-NAME object) "."))
-	    (let ((cdr (READ stream T nil T)))
-	      (while (not (ch= (PEEK-CHAR T stream) 41))
-		(MULTIPLE-VALUE-BIND (_object nothingp) (read1 stream t nil t t t)
-		  (unless nothingp (ERROR 'READER-ERROR))))
-	      (READ-CHAR stream)
-	      (return-from left-paren-reader
-		(cl:values (nconc (nreverse list) cdr))))
-	    (push object list))))))
+(defun left-paren-reader (stream char)
+  (cl:values (read-list stream (ch 41) t)))
 
 (defun right-paren-reader (stream char)
-  (unless *READ-SUPPRESS*
-    (ERROR "Unbalanced '~A'." char)))
+  (reader-error stream "Unbalanced '~A'." char))
 
 (defun comma-reader (stream char)
   (unless (or (plusp *backquote-level*) *READ-SUPPRESS*)
-    (ERROR "Comma outside backquote."))
+    (reader-error stream "Comma outside backquote."))
   (let ((next-char (READ-CHAR stream T nil T)))
     (let ((*backquote-level* (1- *backquote-level*)))
       (cond
@@ -483,61 +542,70 @@
     (WARN "Parameter ~D ignored in #~C." n char)))
 
 (defun sharp-backslash-reader (stream char n)
-  (no-param (ch 92) n)
-  (do ((token (concat (list (CHAR-CODE (READ-CHAR stream nil (ch 32) T)))))
-       (char (READ-CHAR stream nil (ch 32) T)
-	     (READ-CHAR stream nil (ch 32) T)))
-      ((not (constituentp char))
-       (UNREAD-CHAR char stream)
-       (cl:values (cond
-		    (*READ-SUPPRESS*		nil)
-		    ((= (length token) 1)	(CHAR token 0))
-		    (t				(NAME-CHAR token)))))
-    (unless *READ-SUPPRESS*
-      (setq token (concat token (list (CHAR-CODE char)))))))
+  (unless *READ-SUPPRESS*
+    (no-param (ch 92) n))
+  (let* ((first (CHAR-CODE (READ-CHAR stream T nil T)))
+	 (codes (read-token-codes stream (list (lognot first)) t)))
+    (cl:values
+     (cond
+       (*READ-SUPPRESS*		nil)
+       ((null (rest codes))	(CODE-CHAR first))
+       (t
+	(let ((name (concat (mapcar (lambda (code)
+				      (if (< code 0) (lognot code) code))
+				    (remq nil codes)))))
+	  (or (NAME-CHAR name)
+	      (reader-error stream "There's no character named ~S." name))))))))
 
 (defun sharp-quote-reader (stream char n)
   (no-param (ch 39) n)
   (unless-read-suppress-let (object (READ stream T nil T))
     (cl:values (list 'FUNCTION object))))
 
-(defun sharp-left-paren-reader (stream char n)
-  (unless-read-suppress-let (list (READ-DELIMITED-LIST (ch 41) stream t))
-    (cl:values
-      (if (and n (plusp n))
-	  (MAP-INTO (MAKE-ARRAY n (kw INITIAL-ELEMENT) (car (last list)))
-		    #'IDENTITY list)
-	  (CONCATENATE 'VECTOR list)))))
+(defun fill-out-contents (list n stream)
+  "Extend LIST to N elements by repeating the last one."
+  (let ((length (length list)))
+    (cond
+      ((or (null n) (eql n length))
+       list)
+      ((or (> length n) (null list))
+       (reader-error stream "~D elements can't fill a vector of length ~D."
+		     length n))
+      (t
+       (append list (make-list (- n length) (car (last list))))))))
 
-(defun bit-vector (contents n)
-  (let* ((len (or n (length contents)))
-	 (vec (make-bit-vector len (if (plusp len)
-				       (car (last contents))
-				       0))))
-    (dotimes (i (min len (length contents)) vec)
-      (setf (bref vec i) (nth i contents)))))
+(defun sharp-left-paren-reader (stream char n)
+  (unless-read-suppress-let (list (read-list stream (ch 41) nil))
+    (cl:values (vector-from-list (fill-out-contents list n stream) 'T))))
 
 (defun sharp-asterisk-reader (stream char n)
-  (do ((contents nil)
-       (char (READ-CHAR stream nil (ch 32) T)
-	     (READ-CHAR stream nil (ch 32) T)))
-      ((not (constituentp char))
-       (UNREAD-CHAR char stream)
-       (cl:values (unless *READ-SUPPRESS* (bit-vector (nreverse contents) n))))
+  (let ((codes (read-token-codes stream nil t)))
     (unless *READ-SUPPRESS*
-      (push (ecase (CHAR-CODE char) (48 0) (49 1)) contents))))
+      (cl:values
+       (vector-from-list
+	(fill-out-contents (mapcar (lambda (code)
+				     (case code
+				       (48	0)
+				       (49	1)
+				       (t	(reader-error stream "A bit vector has an element other than 0 or 1."))))
+				   codes)
+			   n stream)
+	'BIT)))))
 
 (defun sharp-colon-reader (stream char n)
-  (no-param (ch 58) n)
-  (MULTIPLE-VALUE-BIND (package colons token escape) (read-token stream)
-    (cl:values (unless *READ-SUPPRESS* (make-symbol token)))))
+  (let ((codes (read-token-codes stream nil t)))
+    (unless *READ-SUPPRESS*
+      (no-param (ch 58) n)
+      (when (memq 58 codes)
+	(reader-error stream "The name of an uninterned symbol has a colon."))
+      (cl:values (make-symbol (token-string codes))))))
 
 (defun sharp-dot-reader (stream char n)
-  (no-param (ch 46) n)
   (unless-read-suppress-let (object (READ stream T nil T))
+    (no-param (ch 46) n)
     (if *READ-EVAL*
 	(cl:values (EVAL object))
-	(ERROR 'READER-ERROR))))
+	(reader-error stream "#. can't be used while *READ-EVAL* is false."))))
 
 (defun read-in-base (stream base)
   (let* ((*READ-BASE* base)
@@ -545,7 +613,8 @@
     (unless *READ-SUPPRESS*
       (if (RATIONALP num)
 	  (cl:values num)
-	  (ERROR 'READER-ERROR)))))
+	  (reader-error stream "~S isn't a rational number in base ~D."
+			num base)))))
 
 (defun sharp-b-reader (stream char n)
   (no-param (ch 66) n)
@@ -560,10 +629,9 @@
   (read-in-base stream 16))
 
 (defun sharp-r-reader (stream char n)
-  (when (or (null n)
-	    (not (cl:<= 2 n 36)))
-    (ERROR 'READER-ERROR))
-  (read-in-base stream n))
+  (unless (or *READ-SUPPRESS* (and n (<= 2 n 36)))
+    (reader-error stream "#R needs a base from 2 to 36."))
+  (read-in-base stream (if *READ-SUPPRESS* 10 n)))
 
 (defun sharp-c-reader (stream char n)
   (no-param (ch 67) n)
@@ -571,19 +639,22 @@
     (unless *READ-SUPPRESS*
       (if (and (consp list) (= (length list) 2))
 	  (cl:values (COMPLEX (first list) (second list)))
-	  (ERROR "#C~S is not valid syntax for complex." list)))))
+	  (reader-error stream "#C~S is not valid syntax for complex."
+			list)))))
 
 (defun array-content-dimensions (n contents)
   (cond
     ((zerop n)	nil)
     ((eq n 1)	(list (LENGTH contents)))
+    ((zerop (LENGTH contents))
+		(make-list n 0))
     (t		(cons (LENGTH contents)
 		      (array-content-dimensions (1- n) (ELT contents 0))))))
 
 (defun sharp-a-reader (stream char n)
   (unless-read-suppress-let (contents (READ stream T nil T))
     (unless n
-      (ERROR 'READER-ERROR))
+      (reader-error stream "#A needs a rank."))
     (MAKE-ARRAY (array-content-dimensions n contents)
 		(kw INITIAL-CONTENTS) contents)))
 
@@ -607,47 +678,66 @@
   (no-param (ch 80) n)
   (unless-read-suppress-let (string (READ stream T nil T))
     (unless (STRINGP string)
-      (ERROR 'READER-ERROR))
+      (reader-error stream "#P~S isn't valid syntax for a pathname." string))
     (PARSE-NAMESTRING string)))
 
 (defvar *sharp-equal-table* nil)
 
-(defun replace-sharp-equal (tree object temp)
+(defun replace-sharp-equal (tree object temp seen)
+  "Replace TEMP by OBJECT in TREE.  SEEN has the parts already visited."
   (cond
     ((eq tree temp)
      object)
+    ((or (not (or (consp tree) (vectorp tree)))
+	 (gethash tree seen))
+     tree)
     ((consp tree)
-     (RPLACA tree (replace-sharp-equal (car tree) object temp))
-     (RPLACD tree (replace-sharp-equal (cdr tree) object temp)))
-    ((arrayp tree)
-     (dotimes (i (length tree) tree)
-       (aset tree i
-	     (replace-sharp-equal (aref tree i) object temp))))
+     (let ((list tree))
+       (while (and (consp list) (not (gethash list seen)))
+	 (puthash list t seen)
+	 (setcar list (replace-sharp-equal (car list) object temp seen))
+	 (when (eq (cdr list) temp)
+	   (setcdr list object))
+	 (setq list (cdr list)))
+       (when (vectorp list)
+	 (replace-sharp-equal list object temp seen)))
+     tree)
     (t
-     tree)))
+     (puthash tree t seen)
+     (dotimes (i (length tree) tree)
+       (aset tree i (replace-sharp-equal (aref tree i) object temp seen))))))
 
+;;; Until its object has been read, a label stands for a cons of dot-token
+;;; and a boolean that tells whether there have been references to it.
 (defun sharp-equal-reader (stream char n)
-  (let ((temp nil))
+  (let ((temp (cons dot-token nil)))
     (unless *READ-SUPPRESS*
-      (setf (gethash n *sharp-equal-table*)
-	    (setq temp (cons nil nil))))
+      (unless n
+	(reader-error stream "#= needs a label."))
+      (puthash n temp *sharp-equal-table*))
     (unless-read-suppress-let (object (READ stream T nil T))
-      (replace-sharp-equal object object temp)
-      (setf (gethash n *sharp-equal-table*) object))))
+      (when (eq object temp)
+	(reader-error stream "#~D= is followed by a reference to itself." n))
+      (when (cdr temp)
+	(replace-sharp-equal object object temp
+			     (make-hash-table :test #'eq)))
+      (cl:values (puthash n object *sharp-equal-table*)))))
 
 (defun sharp-sharp-reader (stream char n)
   (unless *READ-SUPPRESS*
     (let ((object (gethash n *sharp-equal-table* not-found)))
-      (if (eq object not-found)
-	  (ERROR "There is no object labelled #~D#" n)
-	  object))))
+      (when (eq object not-found)
+	(reader-error stream "There is no object labelled #~D#." n))
+      (when (and (consp object) (eq (car object) dot-token))
+	(setcdr object t))
+      (cl:values object))))
 
 (defun eval-feature-test (expr)
   (cond
     ((symbolp expr)
      (member expr *FEATURES*))
     ((atom expr)
-     (ERROR "~S is not valid syntax in a feature test."))
+     (ERROR 'READER-ERROR))
     ((eq (first expr) (kw NOT))
      (not (eval-feature-test (second expr))))
     ((eq (first expr) (kw AND))
@@ -676,27 +766,27 @@
       (cl:values (READ stream T nil T))))
 
 (defun sharp-bar-reader (stream char n)
-  (no-param (ch 124) n)
+  (unless *READ-SUPPRESS*
+    (no-param (ch 124) n))
   (let ((level 1)
 	(last nil)
-	(char nil))
-    (while (plusp level)
-      (setq last char)
-      (setq char (READ-CHAR stream T nil T))
-      (when (and last (ch= last 35) (ch= char 124))
-	(incf level))
-      (when (and last (ch= last 124) (ch= char 35))
-	(decf level)))
+	(code nil))
+    (while (> level 0)
+      (setq code (CHAR-CODE (READ-CHAR stream T nil T)))
+      (cond
+	((and (eq last 35) (eq code 124))
+	 (setq level (1+ level)
+	       code nil))
+	((and (eq last 124) (eq code 35))
+	 (setq level (1- level)
+	       code nil)))
+      (setq last code))
     (cl:values)))
 
-(defun sharp-less-reader (stream char n)
-  (ERROR "syntax error"))
-(defun sharp-space-reader (stream char n)
-  (ERROR "syntax error"))
-(defun sharp-right-paren-reader (stream char n)
-  (ERROR "syntax error"))
+(defun sharp-invalid-reader (stream char n)
+  (reader-error stream "# can't be followed by ~S." char))
 
-
+
 
 (cl:defmacro BACKQUOTE (form)
   (let ((result (expand-bq form)))
@@ -796,56 +886,6 @@
 
 
 
-(defun char-convert-case (char)
-  (let ((case (READTABLE-CASE *READTABLE*)))
-    (cond
-      ((eq case (kw PRESERVE))	char)
-      ((eq case (kw UPCASE))	(CHAR-UPCASE char))
-      ((eq case (kw DOWNCASE))	(CHAR-DOWNCASE char))
-      ((eq case (kw INVERT))	(ERROR "TODO: readtable case :invert."))
-      (t			(type-error case `(MEMBER ,(kw PRESERVE)
-							  ,(kw UPCASE)
-							  ,(kw DOWNCASE)
-							  ,(kw INVERT)))))))
-
-(defun* process-token (package colons token escape)
-  "Process a token and return the corresponding Lisp object.
-   PACKAGE is a string, or nil if there was no package prefix.
-   COLONS is the number of colons before the token.
-   TOKEN is a string, or nil if there was no token after the colons.
-   ESCAPE is t if any character in TOKEN was escaped, and nil otherwise."
-  (when (and (zerop colons) (not escape))
-    (let ((n (parse-number token)))
-      (when n
-	(return-from process-token n))))
-  (when (null package)
-    (case colons
-      (0 (setq package *PACKAGE*))
-      (1 (setq package *keyword-package*))
-      (2 (ERROR "Too many colons in token."))))
-  (when (null token)
-    (ERROR "Token terminated by colon."))
-  ;; Ordinary Common Lisp tokens are upcased.  For an unescaped
-  ;; qualified EL name, prefer the conventional lowercase Emacs spelling
-  ;; when that name exists in the host obarray.
-  (when (and (not escape) (> colons 0)
-             (eq (FIND-PACKAGE package) *emacs-lisp-package*))
-    (let ((lower (downcase token)))
-      (when (or (intern-soft lower) (equal lower "nil"))
-        (setq token lower))))
-  (MULTIPLE-VALUE-BIND (sym status) (FIND-SYMBOL token package)
-    (cl:values
-      (cond
-	((or (eq status kw:EXTERNAL) (eq status kw:INHERITED))
-	 sym)
-	((eq status kw:INTERNAL)
-	 (if (and (< colons 2) (not (eq package *PACKAGE*)))
-	     (ERROR "Symbol ~A is not external in package ~A."
-                    token (PACKAGE-NAME (FIND-PACKAGE package)))
-	     sym))
-	((null status)
-	 (NTH-VALUE 0 (INTERN token package)))))))
-
 (defun potential-number-p (string)
   (and
    (every (lambda (char)
@@ -864,7 +904,8 @@
 	 (find char "+-.^_")))
    (not (find (aref string (1- (length string))) "+-"))))
 
-(cl:defun parse-number (string)
+(defun parse-number (string &optional stream)
+  "The number that STRING stands for as a token, or nil."
   (catch 'parse-number
     ;; Cheap test to avoid many expensive computations below.
     (when (and (eq *READ-BASE* 10)
@@ -895,8 +936,11 @@
 	  ((SHORT-FLOAT SINGLE-FLOAT DOUBLE-FLOAT LONG-FLOAT))
 	  (t (ERROR 'PARSE-ERROR)))
 	(throw 'parse-number
-	  (cl:values (string-to-number
-		      (replace-regexp-in-string "[defls]" "e" string t t))))))
+	  (let ((float (string-to-number
+			(replace-regexp-in-string "[defls]" "e" string t t))))
+	    (unless (float-finite-p float)
+	      (reader-error stream "~A is too large for a float." string))
+	    (cl:values float)))))
     ;; Third, try parsing as a number in current input radix.  It can
     ;; be either an integer or a ratio.
     (MULTIPLE-VALUE-BIND (integer end)
@@ -911,4 +955,6 @@
 	     (PARSE-INTEGER string (kw RADIX) *READ-BASE*
 			    (kw START) (1+ end) (kw JUNK-ALLOWED) T)
 	   (when (and denumerator (= end2 (LENGTH string)))
+	     (when (eql denumerator 0)
+	       (reader-error stream "~A has a zero denominator." string))
 	     (cl:values (cl:/ integer denumerator)))))))))
