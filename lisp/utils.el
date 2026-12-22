@@ -145,6 +145,11 @@
 		 slots)
        ',type)))
 
+;;; Common Lisp code should see every host error as a condition, except in
+;;; host libraries that signal errors for their own use.
+(defmacro with-host-errors (&rest body)
+  `(let ((signal-hook-function nil)) ,@body))
+
 ;;; This macro can be used instead of VALUES.
 (defmacro cl:values (&rest vals)
   (let ((n (length vals)))

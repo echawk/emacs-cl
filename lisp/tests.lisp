@@ -693,6 +693,110 @@
     (eq literal (funcall function)))
   #t)
 
+(defvar *test-special* :global)
+(defun test-special () *test-special*)
+
+(defun values-in-all-modes (form)
+  "The values of FORM, if the interpreter, COMPILE and COMPILE-FILE agree."
+  (with-open-file (f "temporary.lisp" :direction :output)
+    (format f "(defun form-in-file () ~S)" form))
+  (let* ((*error-output* (make-broadcast-stream))
+         (file (compile-file "temporary.lisp"))
+         (results nil))
+    (load file)
+    (delete-file file)
+    (delete-file "temporary.lisp")
+    (dolist (function (list (lambda () (eval form))
+                            (compile nil `(lambda () ,form))
+                            #'form-in-file))
+      (pushnew (multiple-value-list
+                (block nil
+                  (handler-bind ((error (lambda (c) (return (type-of c)))))
+                    (funcall function))))
+               results :test #'equal))
+    (if (null (rest results)) (first results) (cons :differ results))))
+
+(deftest "special parameters are bound in all modes"
+  (mapcar #'values-in-all-modes
+          '(((lambda (&optional (*test-special* 7) (y (test-special)))
+               (list y (test-special))))
+            ((lambda (&key ((:foo *test-special*) *test-special*) (y (test-special)))
+               (list y (test-special)))
+             :foo 2)
+            ((lambda (&rest *test-special*) (test-special)) 1 2)
+            ((lambda (&aux (*test-special* 8) (y (test-special))) y))
+            (list (catch 'a (let ((*test-special* 5)) (throw 'a (test-special))))
+                  (test-special))
+            (let ((x 1))
+              (declare (special x))
+              (let ((x 2))
+                (list x (locally (declare (special x)) x))))))
+  (((7 7)) ((2 2)) ((1 2)) (8) ((5 :global)) ((2 1))))
+
+(deftest "forms return the right number of values in all modes"
+  (mapcar #'values-in-all-modes
+          '((let ((x 1)) (floor 7 2) x)
+            (if (floor 7 2) 1 2)
+            (cons (floor 7 2) nil)
+            (values 1 (floor 7 2) 3)
+            (cond ((floor 7 2)))
+            (block a (list (return-from a (values 1 2))))
+            (unwind-protect (values 1 2) (floor 7 2))
+            (mapcar #'floor '(7 8) '(2 3))
+            (let (a) (multiple-value-setq (a) (values 1 2)))
+            (tagbody (values 1 2))))
+  ((1) (1) ((3)) (1 3 3) (3) (1 2) (1 2) ((3 2)) (1) (nil)))
+
+(deftest "exits reach the right activation in all modes"
+  (mapcar #'values-in-all-modes
+          '((labels ((f (n k)
+                       (block b
+                         (if (= n 0)
+                             (funcall k)
+                             (f (1- n) (or k (lambda () (return-from b n)))))
+                         (list :fell n))))
+              (f 3 nil))
+            (let ((x 0))
+              (tagbody
+                 (setq x 1)
+                 (go 2)
+               1 (incf x 100)
+                 (go 3)
+               2 (mapc (lambda (y) (when (= y 3) (go 1)) (incf x y)) '(1 2 3 4))
+               3)
+              x)
+            (block nil (unwind-protect (return 1) (return 2)))
+            (funcall (block nil (return (lambda () (return 1)))))
+            (block nil
+              (handler-bind ((error (lambda (c) (return (values (type-of c) 1)))))
+                (car 1)))))
+  ((3) (104) (2) (control-error) (type-error 1)))
+
+(deftest "argument mistakes are program errors in all modes"
+  (mapcar #'values-in-all-modes
+          '(((lambda (&optional (a 5)) a) 1 2)
+            ((lambda (a) a) 1 2)
+            ((lambda (&key a) a) :b 1)
+            ((lambda (&key a) a) :b 1 :allow-other-keys t :a 9)
+            ((lambda (&key a) a) :a)))
+  ((program-error) (program-error) (program-error) (9) (program-error)))
+
+(deftest "places are evaluated once and in order in all modes"
+  (mapcar #'values-in-all-modes
+          '((let ((l (list 1 2 3)) (i 0))
+              (rotatef (nth (incf i) l) (nth i l) (nth (1+ i) l))
+              (list l i))
+            (let ((l (list 1 2 3)))
+              (if (pop l) (pop l) 0))
+            (let ((o nil))
+              (flet ((a () (push 1 o) 3) (b () (push 2 o) 2))
+                (when (> (a) (b)) o)))))
+  ((((1 3 2) 1)) (2) ((2 1))))
+
+(deftest "literal vectors in a compiled file keep their symbols"
+  (values-in-all-modes '(eq (svref '#(foo) 0) 'foo))
+  (#t))
+
 (deftest "compiled auxiliary parameters initialize in order"
   (funcall (compile nil '(lambda (x &aux (y (+ x 1)) (z (* y 2)))
                           (list y z)))

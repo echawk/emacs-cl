@@ -101,7 +101,8 @@
     (when (and build (or (not output-time) (time-less-p output-time latest)))
       (make-directory (file-name-directory output) t)
       (message "Compiling %s" source)
-      (unless (COMPILE-FILE input (kw OUTPUT-FILE) output)
+      (when (cl-third (MULTIPLE-VALUE-LIST
+                       (COMPILE-FILE input (kw OUTPUT-FILE) output)))
         (error "Compilation failed for %s" source)))
     (unless compile-only
       (let ((compiled (or build (and output-time (not (time-less-p output-time latest))))))

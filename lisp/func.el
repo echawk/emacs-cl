@@ -91,7 +91,7 @@
 
 (defvar unbound (make-symbol "unbound"))
 
-(defun* simplify-lambda-list (lambda-list &optional env)
+(defun* simplify-lambda-list (lambda-list)
   (let ((result nil)
 	(push-optional t))
     (do-lambda-list ((var default supp) kind lambda-list)
@@ -112,18 +112,13 @@
          (push '&rest result)
          (push rest-sym result)
          (return-from simplify-lambda-list (nreverse result)))
-      (push (if env (compile-variable var env) var)
-	    result))
+      (push var result))
     (nreverse result)))
 
-(defun* lambda-list-bindings (lambda-list env)
+(defun lambda-list-bindings (lambda-list)
   (let ((bindings nil)
 	(optional-rest nil))
     (do-lambda-list ((var default supp) kind lambda-list)
-      (when env
-	(setq var (compile-variable var env))
-	(when supp
-	  (setq supp (compile-variable supp env))))
       (case kind
 	(&OPTIONAL
 	 (when (or default supp)
@@ -131,8 +126,6 @@
 	 (when optional-rest
 	   (when supp
 	     (push `(,supp ,rest-sym) bindings))
-	   (when env
-	     (setq default (compile-form default env)))
 	   (push `(,var (if ,rest-sym (pop ,rest-sym) ,default))
 		 bindings)))
 	(&REST
@@ -151,13 +144,11 @@
       (when (eq kind '&KEY)
 	(collect key)))))
 
-(defun lambda-list-keyword-bindings (lambda-list env)
+(defun lambda-list-keyword-bindings (lambda-list)
   (with-collector collect
     (do-lambda-list ((var default supplied) kind lambda-list)
       (when (eq kind '&KEY)
-        (collect (list (if env (lexical-value var env) var)
-                       (if (and env supplied) (lexical-value supplied env) supplied)
-                       default))))))
+        (collect (list var supplied default))))))
 
 (defun load-time-symbol (sym)
   (if (or (not (boundp '*keyword-package*))
@@ -165,14 +156,14 @@
       `(keyword ,(symbol-name sym))
       `(INTERN ,(symbol-name sym) ,(PACKAGE-NAME (SYMBOL-PACKAGE sym)))))
 
-(defun keyword-assignments (lambda-list env)
+(defun keyword-assignments (lambda-list)
   (let ((allow-other-keys-p (memq '&ALLOW-OTHER-KEYS lambda-list))
 	(temp (gensym))
         (key (gensym))
 	(allow (gensym))
 	(val (gensym))
 	(keys (lambda-list-keys lambda-list))
-	(bindings (lambda-list-keyword-bindings lambda-list env)))
+	(bindings (lambda-list-keyword-bindings lambda-list)))
     (when keys
       (let* ((keyword-list `(list ,@(mapcar #'load-time-symbol keys)))
 	      (allow-other-keys `(emacs-cl-keyword "ALLOW-OTHER-KEYS"))
@@ -200,7 +191,7 @@
 		,@(mapcar (lambda (binding)
                             (cl-destructuring-bind (var _supplied default) binding
                               `(when (eq ,var ',unbound)
-                                 (setq ,var ,(if env (compile-form default env) default)))))
+                                 (setq ,var ,default))))
 			  bindings))))
 	(unless allow-other-keys-p
 	  (setq body
@@ -208,49 +199,43 @@
 		    ,@body))))
 	body))))
 
-(defun aux-assignments (lambda-list env)
+(defun aux-assignments (lambda-list)
   (let ((bindings nil))
     (do-lambda-list ((var default) kind lambda-list)
       (when (and (eq kind '&AUX)
 		 default)
-	(when env
-	  (setq var (compile-variable var env)
-		default (compile-form default env)))
 	(push `(,var ,default) bindings)))
     (when bindings
       `((setf ,@(apply #'append (nreverse bindings)))))))
 
-(defun translate-lambda-list (lambda-list env)
+(defun translate-lambda-list (lambda-list)
   (mapcar (lambda (x)
-	    (let ((cons (assq x '((&OPTIONAL . &optional) (&REST . &rest)))))
-	      (cond
-		(cons	(cdr cons))
-		(env	(compile-variable x env))
-		(t	x))))
+	    (or (cdr (assq x '((&OPTIONAL . &optional) (&REST . &rest)))) x))
 	  lambda-list))
 
 (defun lambda-list-variables (lambda-list)
   (let ((result nil))
     (do-lambda-list ((var default supp) kind lambda-list)
+      ;; NIL is an empty nested lambda list.
       (if (symbolp var)
-	  (push var result)
+	  (when var (push var result))
 	  (setq result (nconc result (lambda-list-variables var))))
       (when supp (push supp result)))
     result))
 
-(defun expand-lambda (lambda-list body &optional env)
+(defun expand-lambda (lambda-list body)
   (if (and (every 'symbolp lambda-list)
 	   (notany (lambda (x) (memq x '(&KEY &AUX))) lambda-list))
       ;; Easy case: no defaults, suppliedp, keyword, or aux parameters.
-      `(lambda ,(translate-lambda-list lambda-list env) ,@body)
+      `(lambda ,(translate-lambda-list lambda-list) ,@body)
       ;; Difficult case:
-      `(lambda ,(simplify-lambda-list lambda-list env)
-	(let* ,(lambda-list-bindings lambda-list env)
+      `(lambda ,(simplify-lambda-list lambda-list)
+	(let* ,(lambda-list-bindings lambda-list)
 ;; 	  ,@(unless (or (memq '&REST lambda-list) (memq '&KEY lambda-list))
 ;; 	      `((when ,rest-sym
 ;; 		  (ERROR 'PROGRAM-ERROR))))
-	  ,@(keyword-assignments lambda-list env)
-	  ,@(aux-assignments lambda-list env)
+	  ,@(keyword-assignments lambda-list)
+	  ,@(aux-assignments lambda-list)
 	  ,@body))))
 
 (defmacro cl:lambda (lambda-list &rest body)

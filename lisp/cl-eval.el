@@ -51,8 +51,8 @@
 		     (BLOCK ,(function-block-name (first fn))
 		       ,@body))
 		  env (first fn) doc))))
-    (MULTIPLE-VALUE-BIND (body declarations) (parse-body forms)
-      (eval-body body new-env))))
+    (MULTIPLE-VALUE-BIND (body decls) (parse-body forms)
+      (eval-body body (augment-environment new-env :declare decls)))))
 
 (defun lexical-or-global-function (name env)
   (multiple-value-bind (type localp decl) (function-information name env)
@@ -73,7 +73,7 @@
 (define-special-operator GO (tag) env
   (let ((info (tagbody-information tag env)))
     (if info
-	(throw info tag)
+	(throw (car info) tag)
 	(ERROR 'PROGRAM-ERROR))))
 
 (define-special-operator IF (condition then &optional else) env
@@ -93,7 +93,7 @@
 		       ,@body))
 		  new-env (first fn) doc))))
     (MULTIPLE-VALUE-BIND (body decls) (parse-body forms)
-      (eval-body body new-env))))
+      (eval-body body (augment-environment new-env :declare decls)))))
 
 (defun lexical-variable-p (var env)
   (eq (nth-value 0 (variable-information var env)) :lexical))
@@ -101,14 +101,26 @@
 (defun cl-special-variable-p (var env)
   (not (lexical-variable-p var env)))
 
+(defun binding-declarations (vars declarations)
+  "The part of DECLARATIONS that affects how VARS are bound."
+  (let ((specials nil))
+    (dolist (decl declarations)
+      (when (eq (car decl) 'SPECIAL)
+        (dolist (var (cdr decl))
+          (when (memq var vars)
+            (push var specials)))))
+    (when specials
+      `((SPECIAL ,@specials)))))
+
 (defun eval-let-bindings (bindings forms env declarations sequential)
   (let* ((current (if sequential (list (car bindings)) bindings))
+         (names (mapcar #'first-or-identity current))
          (vars nil)
          (specials nil)
          (values nil)
          (new-env (augment-environment env
-                    :variable (mapcar #'first-or-identity current)
-                    :declare declarations)))
+                    :variable names
+                    :declare (binding-declarations names declarations))))
     (dolist (binding current)
       (let* ((var (first-or-identity binding))
              (value (when (consp binding)
@@ -122,7 +134,8 @@
     (cl-flet ((eval-scope ()
                 (if (and sequential (cdr bindings))
                     (eval-let-bindings (cdr bindings) forms new-env declarations t)
-                  (eval-body forms new-env))))
+                  (eval-body forms (augment-environment
+                                    new-env :declare declarations)))))
       (if specials
           (cl-progv specials values (eval-scope))
         (eval-scope)))))
@@ -140,7 +153,7 @@
 
 (define-special-operator LOCALLY (&rest forms) env
   (MULTIPLE-VALUE-BIND (body declarations) (parse-body forms)
-    (eval-body body env)))
+    (eval-body body (augment-environment env :declare declarations))))
 
 (defun macro-body (lambda-list decls body fvar form)
   (if (eq (first lambda-list) '&WHOLE)
@@ -222,24 +235,22 @@
   (eval-body forms env))
 
 (defmacro defun-do-progv ()
-  (with-gensyms (sym syms vals fn temp state)
+  (with-gensyms (sym syms vals fn state)
   `(defun do-progv (,syms ,vals ,fn)
     (let ((,state nil))
       (unwind-protect
 	   (progn
 	     (dolist (,sym ,syms)
-	       (let ((,temp (boundp ,sym)))
-		 (when ,temp
-		   (push (symbol-value ,sym) ,state))
-		 (push ,temp ,state))
+	       (push (cons ,sym (if (boundp ,sym) (symbol-value ,sym) unbound))
+		     ,state)
 	       (if (null ,vals)
 		   (makunbound ,sym)
 		   (set ,sym (pop ,vals))))
 	     (FUNCALL ,fn))
-	(dolist (,sym ,syms)
-	  (if (pop ,state)
-	      (set ,sym (pop ,state))
-	      (makunbound ,sym))))))))
+	(dolist (,sym ,state)
+	  (if (eq (cdr ,sym) unbound)
+	      (makunbound (car ,sym))
+	      (set (car ,sym) (cdr ,sym)))))))))
 
 (defun-do-progv)
 
@@ -281,16 +292,18 @@
 				 env))
 	      (:constant	(ERROR "Setting constant ~S" var)))))))
 
+(defun env-with-symbol-macros (env macros decls)
+  (let ((new-env (augment-environment env :symbol-macro (mapcar #'first macros)
+					  :declare decls)))
+    (dolist (macro macros new-env)
+      (set-lexical-value
+       (first macro) new-env
+       (enclose `(LAMBDA (form env) (QUOTE ,(second macro)))
+		env (first macro))))))
+
 (define-special-operator SYMBOL-MACROLET (macros &rest forms) env
   (MULTIPLE-VALUE-BIND (body decls) (parse-body forms)
-    (let ((new-env (augment-environment env :symbol-macro
-					(mapcar #'first macros))))
-      (dolist (macro macros)
-	(set-lexical-value
-	 (first macro) new-env
-	 (enclose `(LAMBDA (form env) (QUOTE ,(second macro)))
-		  env (first macro))))
-      (eval-body body new-env))))
+    (eval-body body (env-with-symbol-macros env macros decls))))
 
 (defun go-tag-p (object)
   (or (INTEGERP object) (symbolp object)))
@@ -391,8 +404,7 @@
 
 (defun tagbody-information (tag env)
   (when env
-    (let ((tagbody (find-if (lambda (x) (member tag (rest x))) (aref env 8))))
-      (first tagbody))))
+    (find-if (lambda (x) (member tag (rest x))) (aref env 8))))
 
 (defun* augment-environment (env &key variable symbol-macro function
 				      macro declare block tagbody)
@@ -434,8 +446,10 @@
       (push (cons fn nil) fn-storage))
     (dolist (fn macro)
       (push (cons fn nil) fn-storage))
-    (setq block-info (cons block block-info))
-    (setq tagbody-info (cons tagbody tagbody-info))
+    (when block
+      (push block block-info))
+    (when tagbody
+      (push tagbody tagbody-info))
   (vector 'environment var-info var-local var-storage
 	               fn-info fn-local fn-storage
 	               block-info tagbody-info)))
@@ -520,8 +534,9 @@
            (allow-other-keys-p (memq '&ALLOW-OTHER-KEYS lambda-list)))
       (cl-flet ((bind-param (var value)
                   (setq param-env
-                        (augment-environment param-env :variable (list var)
-                                             :declare declarations))
+                        (augment-environment
+                         param-env :variable (list var)
+                         :declare (binding-declarations (list var) declarations)))
                   (if (lexical-variable-p var param-env)
                       (set-lexical-value var param-env value)
                     (push (cons var (if (boundp var) (symbol-value var) unbound))
@@ -577,6 +592,7 @@
   (unless env
     (setq env *global-environment*))
   (setq form (cl:values (MACROEXPAND form env)))
+  (setq nvals 1 mvals nil)
   (cond
     ((SYMBOLP form)
      (ecase (nth-value 0 (variable-information form env))
@@ -600,10 +616,13 @@
 	 ((setq fn (lexical-or-global-function name env))
 	  (let ((args (eval-forms (rest form) env)))
 	    (setq nvals 1 mvals nil)
-	    (if (listp fn)
-		;; Special hack for interpreted Emacs Lisp function.
-		(apply fn args)
-		(APPLY fn args)))))))))
+	    (prog1 (if (listp fn)
+		       ;; Special hack for interpreted Emacs Lisp function.
+		       (apply fn args)
+		     (APPLY fn args))
+	      ;; Such a function may have left the values of another one.
+	      (when (single-value-function-p name)
+		(setq nvals 1 mvals nil))))))))))
 
 (defun elisp-predicate-type (predicate)
   "The CL type an Elisp type predicate, as named in a wrong-type-argument
@@ -623,43 +642,60 @@ error, checks for; or the predicate itself when there's no obvious one."
     ((hash-table-p)			'HASH-TABLE)
     (t					predicate)))
 
-(defun cl-debugger (&optional error args)
-  (incf num-nonmacro-input-events)
-  ;; error:
-  ;;   lambda - function entry, debug-on-next-call
-  ;;   debug - function entry, breakpoint
-  ;;   t - evaluation of list form
-  ;;   exit - exit of marked stack frame
-  ;;   error - error or quit signalled
-  ;;   nil - enter explicitly
-  (unless (eq error 'error)
-    (debug))
-  (case (car args)
-    (quit	(debug))
-    (range-error
-		nil)
-    (void-variable
-		(ERROR 'UNBOUND-VARIABLE (kw NAME) (second args)))
-    ((void-function invalid-function)
-		(ERROR 'UNDEFINED-FUNCTION (kw NAME) (second args)))
-    ((wrong-type-argument)
-		(ERROR 'TYPE-ERROR (kw DATUM) (third args)
-		       (kw EXPECTED-TYPE) (elisp-predicate-type (second args))))
-    (no-catch
-		(ERROR 'CONTROL-ERROR))
-    ((wrong-number-of-arguments no-catch wrong-type-argument)
-		(ERROR 'PROGRAM-ERROR))
-    (setting-constant
-		(ERROR 'ERROR))
-    (error	(ERROR "~A." (cadr args)))
-    (t		(ERROR "Error: ~A ~S" error args))))
+(defun host-error-arguments (error-data)
+  "The arguments for ERROR that describe a host error, or nil if it isn't
+known as a CL condition."
+  (let ((args (cdr error-data)))
+    (case (car error-data)
+      ((void-variable)
+       (list 'UNBOUND-VARIABLE (kw NAME) (first args)))
+      ((void-function invalid-function)
+       (list 'UNDEFINED-FUNCTION (kw NAME) (first args)))
+      ((wrong-type-argument)
+       (list 'TYPE-ERROR (kw DATUM) (second args)
+	     (kw EXPECTED-TYPE) (elisp-predicate-type (first args))))
+      ((no-catch)
+       '(CONTROL-ERROR))
+      ((wrong-number-of-arguments)
+       '(PROGRAM-ERROR))
+      ((error)
+       (list "~A." (first args)))
+      ;; The runtime itself uses range errors.
+      ((quit range-error)
+       nil)
+      (t
+       (list "Error: ~A ~S" (car error-data) args)))))
+
+(defvar *signalled-host-error* nil
+  "The data of the last host error that was signalled as a CL condition.")
+
+;;; Emacs calls this function where the error happens, so handlers run
+;;; before the stack is unwound.
+(defun signal-host-error (error data)
+  (let ((args (host-error-arguments (cons error data))))
+    (when (and args *condition-handler-alist*)
+      (setq *signalled-host-error* data)
+      (SIGNAL (condition (car args) (cdr args) 'SIMPLE-ERROR)))
+    nil))
+
+(defun cl-debugger (error-data)
+  "Handle a host error that has unwound the stack to EVAL."
+  (let ((args (host-error-arguments error-data)))
+    (cond
+      ((null args)
+       nil)
+      ((and (cdr error-data) (eq (cdr error-data) *signalled-host-error*))
+       (INVOKE-DEBUGGER (condition (car args) (cdr args) 'SIMPLE-ERROR)))
+      (t
+       (apply #'ERROR args)))))
 
 (defun EVAL (form)
   (let ((debug-on-error nil)
 	(debug-on-quit nil)
 	(debug-on-signal nil)
 	(debug-ignored-errors nil)
-	(byte-compile-warnings nil))
-    (condition-case args
+	(byte-compile-warnings nil)
+	(signal-hook-function #'signal-host-error))
+    (condition-case error-data
 	(eval-with-env form nil)
-      (error (cl-debugger 'error args)))))
+      (error (cl-debugger error-data)))))

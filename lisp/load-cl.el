@@ -90,8 +90,7 @@
     "populate"))
 
 (defvar *cl-eval-buffer-files*
-  '("cl-compile"
-    "cl-conditions"))
+  '("cl-conditions"))
 
 (defun load-cl-file (file directory native-cache)
   (let ((path (expand-file-name (concat file ".el") directory)))
@@ -171,6 +170,7 @@ than shadowing them; USE-PACKAGE additionally exposes its extra exports."
 	    (dolist (file *cl-files*)
               (load-cl-file file directory native-cache))
 	    (populate-packages)
+	    (prepare-compiler)
             (install-package-local-nickname-api)
 	    (load-closette (file-name-directory load-file-name))
 	    (unless emacs-cl-building-libraries

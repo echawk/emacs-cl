@@ -293,7 +293,8 @@
 		  (list	      (values 'listp   `(nth ,initial-offset object))))
 	      `((defun ,predicate (object)
 		  (and (,type-predicate object)
-		       (struct-subtypep ,get-type ',name))))))
+		       (struct-subtypep ,get-type ',name)
+		       T)))))
 
 	;; Remember information about the slots.
 	(puthash ',name (cons nil ',slots) *structure-info*)
@@ -492,7 +493,8 @@
 		  (LIST	      (values 'LISTP   `(NTH ,initial-offset object))))
 	      `((DEFUN ,predicate (object)
 		  (AND (,type-predicate object)
-		       (struct-subtypep ,get-type (QUOTE ,name)))))))
+		       (struct-subtypep ,get-type (QUOTE ,name))
+		       T)))))
 
 	;; Remember information about the slots.
 	(puthash (QUOTE ,name) (QUOTE (nil ,@slots)) *structure-info*)

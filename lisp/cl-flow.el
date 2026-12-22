@@ -16,27 +16,18 @@
 	(and (consp object)
 	     (eq (car object) 'lambda)))))
 
-(defun call-emacs-function (fn args)
-  (condition-case error-data
-      (apply fn args)
-    (error
-     (if (fboundp 'cl-debugger)
-	 (cl-debugger 'error error-data)
-	 (signal (car error-data) (cdr error-data))))))
-
 (defun APPLY (fn &rest args)
+  (setq nvals 1 mvals nil)
   (cond
     ((COMPILED-FUNCTION-P fn)
-     (call-emacs-function fn
-			  (append (butlast args) (car (last args)))))
+     (apply #'apply fn args))
     ((INTERPRETED-FUNCTION-P fn)
      (eval-lambda-expr (interp-fn-lambda-exp fn)
 		       (append (butlast args)
 			       (car (last args)))
 		       (interp-fn-env fn)))
     ((functionp fn)
-     (call-emacs-function fn
-			  (append (butlast args) (car (last args)))))
+     (apply #'apply fn args))
     ((or (symbolp fn) (consp fn))
      (apply #'APPLY (FDEFINITION fn) args))
     (t
@@ -60,9 +51,8 @@
 (defun set-fun (name fn)
   (cond
     ((symbolp name)
-     (fset name (if (eq (SYMBOL-PACKAGE name) *emacs-lisp-package*)
-                    (el-function fn)
-                  fn)))
+     ;; The host can call any function through its name.
+     (fset name (el-function fn)))
     ((setf-name-p name)
      (puthash (second name) fn *setf-definitions*))
     (t
@@ -101,7 +91,7 @@
 (defsetf FDEFINITION (name) (fn)
   `(cond
     ((symbolp ,name)
-     (fset ,name ,fn))
+     (fset ,name (el-function ,fn)))
     ((setf-name-p ,name)
      (puthash (second ,name) ,fn *setf-definitions*))
     (t
@@ -132,15 +122,16 @@
 ;;; Special operators: FLET, LABELS, MACROLET
 
 (defun FUNCALL (fn &rest args)
+  (setq nvals 1 mvals nil)
   (cond
     ((COMPILED-FUNCTION-P fn)
-     (call-emacs-function fn args))
+     (apply fn args))
     ((INTERPRETED-FUNCTION-P fn)
      (eval-lambda-expr (interp-fn-lambda-exp fn)
 		       args
 		       (interp-fn-env fn)))
     ((functionp fn)
-     (call-emacs-function fn args))
+     (apply fn args))
     (t
      (APPLY (FDEFINITION fn) args))))
 
@@ -262,7 +253,7 @@
 	      (&AUX		default)
 	      (t		(ERROR "~S not allowed in destructuring."
 				       kind))))
-      (if (symbolp var)
+      (if (and var (symbolp var))
 	  (push `(SETQ ,var ,current) result)
 	  (let ((sublist (gensym)))
 	    (push `(LET ((,sublist ,current))
@@ -323,7 +314,8 @@
 
 (DEFCONSTANT T 'T)
 
-(fset 'EQ (symbol-function 'eq))
+(defun EQ (x y)
+  (if (eq x y) 'T nil))
 
 (defun EQL (x y)
   (when (or (eq x y)
@@ -395,16 +387,12 @@
   object)
 
 (defun COMPLEMENT (fn)
-  (let ((env (augment-environment nil :variable '(fn)))
-	(name "complemented function"))
-    (set-lexical-value 'fn env fn)
-    (enclose '(LAMBDA (&REST args) (NOT (APPLY fn args))) env name)))
+  (apply-partially (lambda (fn &rest args)
+		     (cl:values (if (APPLY fn args) nil 'T)))
+		   fn))
 
 (defun CONSTANTLY (value)
-  (let ((env (augment-environment nil :variable '(value))))
-    (set-lexical-value 'value env value)
-    (enclose '(LAMBDA (&REST x) value) env
-	     (format "\"constantly %s\"" (PRIN1-TO-STRING value)))))
+  (apply-partially (lambda (value &rest args) value) value))
 
 (defun EVERY (predicate &rest sequences)
   (let ((i 0)
@@ -608,7 +596,7 @@
 
 (defun VALUES-LIST (list)
   (setq nvals (length list))
-  (setq mvals (cdr-safe list))
+  (setq mvals (copy-sequence (cdr list)))
   (car list))
 
 (DEFCONSTANT MULTIPLE-VALUES-LIMIT 20)
@@ -859,29 +847,49 @@
 	     ,setter
 	     nil))))))
 
-(cl:defmacro SHIFTF (place x &rest more) ;TODO: &environment
-  (MULTIPLE-VALUE-BIND (temps values variables setter getter)
-      (GET-SETF-EXPANSION place)
-    (with-gensyms (val)
-      `(LET* (,@(MAPCAR #'list temps values)
-	      (,val ,getter)
-	      (,(first variables) ,(if (null more) x `(SHIFTF ,x ,@more))))
-	 ,setter
-	 ,val))))
-
-(cl:defmacro ROTATEF (&rest places) ;TODO: &environment
-  (if (or (null places) (null (rest places)))
-      nil
-      (let ((place (first places))
-	    (places (rest places))
-	    (val (gensym)))
-      (MULTIPLE-VALUE-BIND (temps values variables setter getter)
+(defun expand-shift (places env function)
+  "Bind the subforms of PLACES, and then read the places.  FUNCTION maps the
+store variables of each place, the getters and the setters to the body."
+  (let ((bindings nil)
+	(variables nil)
+	(getters nil)
+	(setters nil))
+    (dolist (place places)
+      (MULTIPLE-VALUE-BIND (temps values stores setter getter)
 	  (GET-SETF-EXPANSION place env)
-	`(LET* (,@(MAPCAR #'list temps values)
-		(,val ,getter)
-		(,(first variables) (SHIFTF ,@places ,val)))
-	   ,setter
-	   nil)))))
+	(setq bindings (append bindings (MAPCAR #'list temps values)))
+	(push stores variables)
+	(push getter getters)
+	(push setter setters)))
+    `(LET* ,bindings
+       ,(funcall function (nreverse variables) (nreverse getters)
+		 (nreverse setters)))))
+
+(defun expand-stores (variables forms body)
+  "Bind each list of VARIABLES to the values of the form in FORMS."
+  (if (null variables)
+      `(PROGN ,@body)
+      `(MULTIPLE-VALUE-BIND ,(first variables) ,(first forms)
+	 ,(expand-stores (rest variables) (rest forms) body))))
+
+(cl:defmacro SHIFTF (place x &rest more &environment env)
+  (let* ((places (cons place (cons x more)))
+	 (new (car (last places))))
+    (expand-shift
+     (butlast places) env
+     (lambda (variables getters setters)
+       `(MULTIPLE-VALUE-PROG1 ,(first getters)
+	  ,(expand-stores variables (append (rest getters) (list new))
+			  setters))))))
+
+(cl:defmacro ROTATEF (&rest places &environment env)
+  (if (or (null places) (null (rest places)))
+      `(PROGN ,@places nil)
+      (expand-shift
+       places env
+       (lambda (variables getters setters)
+	 (expand-stores variables (append (rest getters) (list (first getters)))
+			(append setters '(nil)))))))
     
 ;;; CONTROL-ERROR, PROGRAM-ERROR, and UNDEFINED-FUNCTION are defined
 ;;; in cl-conditions.el.
