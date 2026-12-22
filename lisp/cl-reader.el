@@ -877,6 +877,13 @@
 	(cl:values (PARSE-INTEGER string (kw RADIX) 10
 				  (kw END) (1- (length string))))))
 
+    ;; "1E5" is an integer if E is a digit.
+    (when (> *READ-BASE* 13)
+      (MULTIPLE-VALUE-BIND (integer end)
+	  (PARSE-INTEGER string (kw RADIX) *READ-BASE* (kw JUNK-ALLOWED) T)
+	(when (and integer (= end (length string)))
+	  (throw 'parse-number (cl:values integer)))))
+
     ;; Floats are always written in decimal.  Emacs parses them correctly
     ;; rounded once the exponent marker is normalized to "e".
     (let ((case-fold-search t))

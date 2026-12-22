@@ -384,6 +384,8 @@
      (let ((name (NAMESTRING object)))
        (cond
 	 ((printer-escaping-p)
+	  (when (and *PRINT-READABLY* (not (EQUAL (PATHNAME name) object)))
+	    (print-not-readable object))
 	  (WRITE-STRING "#P" stream)
 	  (built-in-print-object name stream))
 	 (t

@@ -1133,6 +1133,12 @@
   ("(#b1010 #b-101 #b1/10)" "(#3r101 #3r-12 #3r1/2)" "(#o12 #o-5 #o1/2)"
    "(10. -5. #10r1/2)" "(#xA #x-5 #x1/2)"))
 
+(deftest "letters that are digits do not mark an exponent"
+  (list (read-from-string "#15r1E5") (read-from-string "#32r45F5")
+        (let ((*read-base* 16)) (read-from-string "-2D6"))
+        (let ((*read-base* 14)) (read-from-string "2E6")))
+  (440 136677 -726 2000000.0))
+
 (deftest "printing floats"
   (mapcar #'prin1-to-string
           '(0.0 -0.0 1.5 0.001 1e-4 1.5e-5 1e6 9999999.0 1e7 123456789.5 1e22))
