@@ -2078,6 +2078,27 @@
   (vector vector array string bit-vector string function function
    ratio null readtable type-error))
 
+(defclass mop-class ()
+  ((x :initarg :x :accessor mop-class-x :type integer)
+   (y :allocation :class :initform 3))
+  (:default-initargs :x 1))
+
+(deftest "MOP functions"
+  (let* ((class (find-class 'mop-class))
+         (slot (first (c2mop:class-slots class)))
+         (method (first (c2mop:generic-function-methods #'mop-class-x))))
+    (list (c2mop:class-finalized-p class)
+          (c2mop:standard-instance-access (make-instance 'mop-class)
+                                          (c2mop:slot-definition-location slot))
+          (c2mop:slot-definition-type slot)
+          (typep (c2mop:class-prototype class) 'mop-class)
+          (typep method 'c2mop:standard-reader-method)
+          (c2mop:slot-definition-name (c2mop:accessor-method-slot-definition method))
+          (length (c2mop:specializer-direct-methods class))
+          (typep class 'c2mop:specializer)
+          (first (first (c2mop:class-default-initargs class)))))
+  (#t 1 integer #t #t x 2 #t :x))
+
 (defgeneric many-values-method (x))
 (defmethod many-values-method ((x integer)) (values x 2 3))
 (defmethod many-values-method ((x symbol)) (values))

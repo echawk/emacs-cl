@@ -98,16 +98,24 @@
 
           class-direct-superclasses class-direct-slots
           class-precedence-list class-slots class-direct-subclasses
-          class-direct-methods class-finalized-p
+          class-direct-methods class-finalized-p class-prototype
+          class-default-initargs class-direct-default-initargs ensure-class
+          specializer-direct-methods specializer-direct-generic-functions
+          standard-instance-access eql-specializer-object intern-eql-specializer
           generic-function-name generic-function-lambda-list 
           generic-function-methods generic-function-discriminating-function
-          generic-function-method-class
+          generic-function-method-class generic-function-method-combination
+          generic-function-argument-precedence-order
+          generic-function-declarations
+          extract-lambda-list extract-specializer-names
+          accessor-method-slot-definition
           method-lambda-list method-qualifiers method-specializers method-body
           method-environment method-generic-function method-function
           slot-definition-name slot-definition-initfunction 
           slot-definition-initform slot-definition-initargs
           slot-definition-readers slot-definition-writers
           slot-definition-allocation slot-definition-type
+          slot-definition-location
           ;;
           ;; Class-related metaobject protocol
           ;; 
@@ -223,16 +231,20 @@
 (defvar *class-slot-layouts*
   (el:|make-hash-table| 'el:|:test| 'el:|eq| 'el:|:weakness| 'el:|key|))
 
+(defun set-slot-locations (slots)
+  (let ((size 0))
+    (dolist (slot slots size)
+      (setf (getf* slot ':location)
+            (if (instance-slot-p slot)
+                (prog1 size (incf size))
+                (getf slot :shared-cell))))))
+
 (defun make-slot-layout (slots)
-  (let ((locations (el:|make-hash-table| 'el:|:test| 'el:|eq|))
-        (size 0))
+  (let ((locations (el:|make-hash-table| 'el:|:test| 'el:|eq|)))
     (dolist (slot slots)
-      (el:|puthash| (slot-definition-name slot)
-                    (if (instance-slot-p slot)
-                        (prog1 size (incf size))
-                        (getf slot :shared-cell))
+      (el:|puthash| (slot-definition-name slot) (slot-definition-location slot)
                     locations))
-    (cons size locations)))
+    (cons (count-if #'instance-slot-p slots) locations)))
 
 (defun class-slot-layout (class)
   (or (el:|gethash| class *class-slot-layouts*)
@@ -443,6 +455,10 @@
               (std-slot-value specializer 'direct-methods) ()
               (gethash object *eql-specializers*) specializer))))
 
+(defun specializer-direct-generic-functions (specializer)
+  (remove-duplicates (mapcar #'method-generic-function
+                             (specializer-direct-methods specializer))))
+
 (defun specializer-direct-methods (specializer)
   (slot-value specializer 'direct-methods))
 (defun (setf specializer-direct-methods) (new-value specializer)
@@ -500,6 +516,22 @@
 
 (defun class-finalized-p (class)
   (not (null (class-precedence-list class))))
+
+(defvar *class-prototypes*
+  (el:|make-hash-table| 'el:|:test| 'el:|eq| 'el:|:weakness| 'el:|key|))
+
+(defun class-prototype (class)
+  (or (el:|gethash| class *class-prototypes*)
+      (el:|puthash| class (allocate-instance class) *class-prototypes*)))
+
+;;; The locations are those of slot-definition-location.
+(defun standard-instance-access (instance location)
+  (slot-contents (std-instance-slots (funcallable-instance-of instance))
+                 location))
+(defun (setf standard-instance-access) (new-value instance location)
+  (setf (slot-contents (std-instance-slots (funcallable-instance-of instance))
+                       location)
+        new-value))
 
 (defun class-direct-subclasses (class)
   (slot-value class 'direct-subclasses))
@@ -784,10 +816,10 @@
       (dolist (direct-slot slots)
         (dolist (reader (slot-definition-readers direct-slot))
           (add-reader-method 
-            class reader (slot-definition-name direct-slot)))
+            class reader direct-slot))
         (dolist (writer (slot-definition-writers direct-slot))
           (add-writer-method 
-            class writer (slot-definition-name direct-slot))))))
+            class writer direct-slot)))))
   (finalize-if-possible class)
   (values))
 
@@ -890,6 +922,9 @@
 (defun slot-definition-type (slot)
   (getf slot ':type t))
 
+(defun slot-definition-location (slot)
+  (getf slot ':location))
+
 ;;; finalize-inheritance
 
 (defun std-finalize-inheritance (class) 
@@ -913,6 +948,7 @@
                      #'std-compute-slots
                      #'compute-slots)
                  class))
+  (set-slot-locations (class-slots class))
   (update-class-layout class)
   (forget-valid-initargs)
   (let ((initargs ()))
@@ -1113,6 +1149,12 @@
 
 (defun generic-function-method-combination (gf)
   (slot-value gf 'method-combination))
+(defun generic-function-declarations (gf)
+  (slot-value gf 'declarations))
+(defun generic-function-argument-precedence-order (gf)
+  (or (slot-value gf 'argument-precedence-order)
+      (getf (analyze-lambda-list (generic-function-lambda-list gf))
+            ':required-names)))
 
 (defvar the-class-generic-function nil)
 
@@ -1514,6 +1556,9 @@
       ,@(if aok '(&allow-other-keys) ())
       ,@(if auxs `(&aux ,@auxs) ()))))
 
+(defun extract-specializer-names (specialized-lambda-list)
+  (extract-specializers specialized-lambda-list))
+
 (defun extract-specializers (specialized-lambda-list)
   (let ((plist (analyze-lambda-list specialized-lambda-list)))
     (getf plist ':specializers)))
@@ -1580,6 +1625,14 @@
 
 ;;; ensure method
 
+(defvar the-class-standard-reader-method nil)
+(defvar the-class-standard-writer-method nil)
+
+(defun standard-method-class-p (class)
+  (or (eq class the-class-standard-method)
+      (eq class the-class-standard-reader-method)
+      (eq class the-class-standard-writer-method)))
+
 (defun ensure-method (gf &rest all-keys)
   (let ((new-method
            (apply
@@ -1589,11 +1642,14 @@
                   #'make-instance)
               (generic-function-method-class gf)
               all-keys)))
-    (if (and (eq (class-of gf) the-class-standard-gf)
-             (eq (class-of new-method) the-class-standard-method))
-        (std-add-method gf new-method)
-        (add-method gf new-method))
-    new-method))
+    (ensure-method-added gf new-method)))
+
+(defun ensure-method-added (gf method)
+  (if (and (eq (class-of gf) the-class-standard-gf)
+           (standard-method-class-p (class-of method)))
+      (std-add-method gf method)
+      (add-method gf method))
+  method)
 
 ;;; make-instance-standard-method creates and initializes an instance of
 ;;; standard-method without falling into method lookup.  However, it cannot
@@ -1602,8 +1658,7 @@
 (defun make-instance-standard-method (method-class 
                                       &key lambda-list qualifiers 
                                            specializers body environment)
-;   (declare (ignore method-class))
-  (let ((method (std-allocate-instance the-class-standard-method)))
+  (let ((method (std-allocate-instance method-class)))
     (setf (method-lambda-list method) lambda-list)
     (setf (slot-value method 'qualifiers) qualifiers)
     (setf (method-specializers method) specializers)
@@ -1672,29 +1727,36 @@
 
 ;;; Reader and write methods
 
-(defun add-reader-method (class fn-name slot-name)
-  (ensure-method
-    (ensure-generic-function-for-method fn-name '(object))
-    :lambda-list '(object)
-    :qualifiers ()
-    :specializers (list class)
-    :body #'(lambda (args next-emfun)
-              (declare (ignore next-emfun))
-              (slot-value (car args) slot-name))
-    :environment (top-level-environment))
-  (values))
+(defun add-reader-method (class fn-name slot)
+  (let ((slot-name (slot-definition-name slot)))
+    (add-accessor-method
+      the-class-standard-reader-method fn-name '(object) (list class) slot
+      #'(lambda (args next-emfun)
+          (declare (ignore next-emfun))
+          (slot-value (car args) slot-name)))))
 
-(defun add-writer-method (class fn-name slot-name)
-  (ensure-method
-    (ensure-generic-function-for-method fn-name '(new-value object))
-    :lambda-list '(new-value object)
-    :qualifiers ()
-    :specializers (list (find-class 't) class)
-    :body #'(lambda (args next-emfun)
-              (declare (ignore next-emfun))
-              (setf (slot-value (cadr args) slot-name) (car args)))
-    :environment (top-level-environment))
-  (values))
+(defun add-writer-method (class fn-name slot)
+  (let ((slot-name (slot-definition-name slot)))
+    (add-accessor-method
+      the-class-standard-writer-method fn-name '(new-value object)
+      (list (find-class 't) class) slot
+      #'(lambda (args next-emfun)
+          (declare (ignore next-emfun))
+          (setf (slot-value (cadr args) slot-name) (car args))))))
+
+(defun add-accessor-method
+       (method-class fn-name lambda-list specializers slot function)
+  (let ((method (make-instance-standard-method
+                  method-class :lambda-list lambda-list :qualifiers ()
+                  :specializers specializers :body function
+                  :environment (top-level-environment))))
+    (setf (slot-value method 'slot-definition) slot)
+    (ensure-method-added
+      (ensure-generic-function-for-method fn-name lambda-list) method)
+    (values)))
+
+(defun accessor-method-slot-definition (method)
+  (slot-value method 'slot-definition))
 
 ;;;
 ;;; Generic function invocation
@@ -2228,7 +2290,8 @@ Besides the slots, the methods of GENERIC-FUNCTIONS make initargs valid."
          'tba
          (allocate-slot-storage (length the-slots-of-standard-class)
                                 secret-unbound-value)
-         (make-slot-layout the-slots-of-standard-class)))
+         (progn (set-slot-locations the-slots-of-standard-class)
+                (make-slot-layout the-slots-of-standard-class))))
 
 ;; 3. Install standard-class's (circular) class-of link. 
 (setf (std-instance-class the-class-standard-class) 
@@ -2326,6 +2389,12 @@ Besides the slots, the methods of GENERIC-FUNCTIONS make initargs valid."
 (defclass method-combination (mop::metaobject) ())
 (setq the-class-standard-gf (eval the-defclass-standard-generic-function))
 (setq the-class-standard-method (eval the-defclass-standard-method))
+(defclass mop::standard-accessor-method (standard-method)
+  ((slot-definition :initarg :slot-definition)))
+(setq the-class-standard-reader-method
+      (defclass mop::standard-reader-method (mop::standard-accessor-method) ()))
+(setq the-class-standard-writer-method
+      (defclass mop::standard-writer-method (mop::standard-accessor-method) ()))
 ;; Voila! The class hierarchy is in place.
 (format t "Class hierarchy created.")
 ;; (It's now okay to define generic functions and methods.)

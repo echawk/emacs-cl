@@ -57,6 +57,30 @@ libraries in load-cl.el. Its private helpers live in the
 CLOSETTE package. emacs-cl represents symbols in packages other than
 EMACS-LISP as uninterned Emacs Lisp symbols, so Elisp code that needs them
 must go through FIND-SYMBOL (see clos-function in cl-types.el).
+It started as the subset of CLOS in The Art of the Metaobject Protocol; what
+has changed since:
+
+* A generic function, or any funcallable instance, is a host closure. The
+  table clos-funcallable-objects has the instance with its slots, which no
+  other code sees.
+* The dispatch state of a generic function caches effective methods in a tree
+  of EQ hash tables, with a level for each argument that a method specializes.
+  Changing its methods or the superclasses of a class empties the cache.
+* An instance has a layout, which maps slot names to locations. Redefining a
+  class marks its old layout as obsolete, and the next slot access updates the
+  instance.
+* A method function takes the list of arguments and the next method: a
+  function, or the method itself if there is none.
+* Valid initialization arguments are cached for each class, until a method is
+  added or a class changes.
+
+Structures and the built-in conditions are plain vectors, whose classes
+cl-clos.el makes. Slot definitions are still property lists, so there are no
+classes for them.
+
+SUBTYPEP (lisp/cl-subtypep.el) checks if one type without the other is empty.
+It regards the classes that exist as all there will be: two classes are
+disjoint until a class inherits from both.
 
 Loading load-cl.el (or any other file) twice may well not work.
 Individual functions can usually be redefined (with M-C-x or similar),
@@ -145,7 +169,8 @@ integrating them. Keep compatibility changes under `patches/`.
   `CL:DEFINE-METHOD-COMBINATION` uses it to arrange methods for Closette's
   effective method dispatcher. The upstream class
   hierarchy starts by defining `COMMON-LISP:T` with the `BUILT-IN-CLASS`
-  metaclass, which Closette does not supply. A bootstrap needs a target
+  metaclass. Closette has that metaclass now, but doesn't let `DEFCLASS`
+  redefine its own built-in classes. A bootstrap needs a target
   class environment so it can define that hierarchy while the host's
   classes remain available.
 
@@ -165,13 +190,13 @@ following entry points.
 | --- | --- |
 | Eclector | Compiled and loaded the reader, readtables and parse-result code. The reader handled a radix literal and a cyclic labeled object. |
 | Quaviver | Compiled and loaded the binary64 adapter. Loading math/log-expt.lisp took 70 seconds with the byte compiler, which is why printing does not use it. Finite values, subnormals and signed zero round-tripped. |
-| Clostrophilia | Startup installs its long-form method-combination expander. The full class hierarchy requires the `BUILT-IN-CLASS` metaclass to define its root class. |
+| Clostrophilia | Startup installs its long-form method-combination expander. The full class hierarchy defines its own root class, which needs a class environment apart from Closette's. |
 | Ctype | Compiled and loaded the type implementation and extrinsic interface in a native probe with the host character-range scan limited to ASCII. |
 | Incless, Inravina and Invistra | Loaded on first use for pretty printing and FORMAT. The extrinsic systems also compile and load. Upstream's `%FORMAT-FLOAT` handles floats only on the implementations it knows, so contrib/printing-emcl.lisp replaces it. |
 | trivial-gray-streams | Patched upstream's implementation selection and verified all 23 Gray dispatch cases, including a separate read-sequence check. |
 | Buoy | The pinned simulation system loads with Quaviver already available. Exact `ROUND` and ratio comparisons let the square-root initialization complete. Float conversion and a sine identity passed the simulation smoke test. |
 | Maclina | Loaded the pinned base, compiler, and cross-VM source files. Callable class instances retain their slots when their underlying function changes. |
-| Extrinsicl | Loaded the package definition. Installing the extrinsic environment needs additional MOP support. The aliases file reaches the missing `CLOSER-MOP:CLASS-FINALIZED-P` export. |
+| Extrinsicl | Loaded the package definition. Installing the extrinsic environment needs additional MOP support: its aliases file refers to operators for dependents, slot definition classes, `COMPUTE-EFFECTIVE-METHOD`, `COMPUTE-DEFAULT-INITARGS` and `VALIDATE-SUPERCLASS`, which Closette lacks. |
 | Cyclosis | Candidate for the standard stream dictionary and Gray streams. Its extrinsic system depends on Alexandria and Trinsic. |
 | Consecution | Candidate for standard sequence operations. Its extrinsic system depends on fast-generic-functions and that library's metaobject sealing support. |
 
