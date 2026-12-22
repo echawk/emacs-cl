@@ -1831,6 +1831,16 @@
         (ordinary-function-for-generic-test))
   (:rejected :ordinary))
 
+(defgeneric many-values-method (x))
+(defmethod many-values-method ((x integer)) (values x 2 3))
+(defmethod many-values-method ((x symbol)) (values))
+(defmethod many-values-method :around ((x t)) (call-next-method))
+
+(deftest "call-next-method returns all values"
+  (list (multiple-value-list (many-values-method 1))
+        (multiple-value-list (many-values-method 'a)))
+  ((1 2 3) ()))
+
 (deftest "defclass preserves built-in classes"
   (let ((before (find-class 'random-state)))
     (list (handler-case (eval '(defclass random-state () ()))
