@@ -14,11 +14,15 @@
 ;;; Type SIMPLE-BASE-STRING
 
 (defun SIMPLE-STRING-P (object)
-  (stringp object))
+  (if (or (stringp object)
+	  (and (vector-and-typep object 'nil-vector)
+	       (simple-header-p object)))
+      'T
+      nil))
 
 (defun CHAR (string index)
   (cond
-    ((SIMPLE-STRING-P string)
+    ((stringp string)
      (SCHAR string index))
     ((STRINGP string)
      (ROW-MAJOR-AREF string index))
@@ -40,7 +44,7 @@
 
 (defun SET-CHAR (char string index)
   (cond
-    ((SIMPLE-STRING-P string)
+    ((stringp string)
      (SET-SCHAR char string index))
     ((STRINGP string)
      (set-row-major-aref string index char))

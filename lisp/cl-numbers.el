@@ -436,12 +436,14 @@ as A and B."
       (acos (FLOAT x))
       (complex-acos x)))
 
-(defun ATAN (y &optional x)
+(defun ATAN (y &rest x)
   (cond
     (x
+     (when (rest x)
+       (ERROR 'PROGRAM-ERROR))
      (check-real y)
-     (check-real x)
-     (atan (FLOAT y) (FLOAT x)))
+     (check-real (first x))
+     (atan (FLOAT y) (FLOAT (first x))))
     ((REALP y)
      (atan (FLOAT y)))
     (t

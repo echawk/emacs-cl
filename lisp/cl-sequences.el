@@ -72,7 +72,7 @@
   (unless end
     (setq end (LENGTH seq)))
   (cond
-    ((SIMPLE-STRING-P seq)
+    ((stringp seq)
      (substring seq start end))
     ((listp seq)
      (if (eq start end)

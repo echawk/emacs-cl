@@ -156,7 +156,7 @@ although ERROR's own TYPEP predicate only knows the built-in conditions."
 
 (cl:deftype BASE-STRING (&optional n)
   (unless n (setq n star))
-  `(STRING ,n))
+  `(ARRAY CHARACTER (,n)))
 
 (cl:deftype BIGNUM ()
   '(AND INTEGER (NOT FIXNUM)))
@@ -234,7 +234,7 @@ although ERROR's own TYPEP predicate only knows the built-in conditions."
 
 (cl:deftype SIMPLE-BASE-STRING (&optional n)
   (unless n (setq n star))
-  `(SIMPLE-STRING ,n))
+  `(SIMPLE-ARRAY CHARACTER (,n)))
 
 (cl:deftype SIMPLE-BIT-VECTOR (&optional n)
   (unless n (setq n star))
