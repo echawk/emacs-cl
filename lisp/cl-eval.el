@@ -680,6 +680,8 @@ known as a CL condition."
        (list 'FILE-ERROR (kw PATHNAME) (car (last args))))
       ((error)
        (list "~A." (first args)))
+      ((excessive-lisp-nesting excessive-variable-binding)
+       '(STORAGE-CONDITION))
       ;; The runtime itself uses range errors.
       ((quit range-error)
        nil)
@@ -692,7 +694,15 @@ known as a CL condition."
 ;;; Emacs calls this function where the error happens, so handlers run
 ;;; before the stack is unwound.
 (defun signal-host-error (error data)
-  (let ((args (host-error-arguments (cons error data))))
+  (let ((args (host-error-arguments (cons error data)))
+	;; Leave room for the handlers when the stack is exhausted, and
+	;; don't start over if they exhaust it as well.
+	(signal-hook-function (if (eq error 'excessive-lisp-nesting)
+				  nil
+				  signal-hook-function))
+	(max-lisp-eval-depth (if (eq error 'excessive-lisp-nesting)
+				 (+ max-lisp-eval-depth 500)
+				 max-lisp-eval-depth)))
     (when (and args *condition-handler-alist*)
       (setq *signalled-host-error* data)
       (SIGNAL (condition (car args) (cdr args) 'SIMPLE-ERROR)))
