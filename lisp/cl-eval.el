@@ -368,14 +368,14 @@
   (unless env
     (setq env *global-environment*))
   (values
-    (let ((info (assoc var (aref env 1))))
+    (let ((info (assq var (aref env 1))))
       (cond
 	(info			(cdr info))
 	((gethash var *symbol-macro-functions*) :symbol-macro)
 	((boundp var)		(if (CONSTANTP var env) :constant :special))
 	((memq var *constants*)	:constant)
 	((memq var *specials*)	:special)))
-    (member var (aref env 2))
+    (memq var (aref env 2))
     nil))
 
 (defun lexical-value (var env)
@@ -428,7 +428,9 @@
 				      macro declare block tagbody)
   (unless env
     (setq env *global-environment*))
-  (let ((lexicals (remove-if (lambda (var) (memq var *specials*)) variable))
+  ;; The evaluator calls this for every binding form, so avoid the general
+  ;; sequence functions.
+  (let ((lexicals nil)
 	(var-info (aref env 1))
 	(var-local (aref env 2))
 	(var-storage (aref env 3))
@@ -437,32 +439,28 @@
 	(fn-storage (aref env 6))
 	(block-info (aref env 7))
 	(tagbody-info (aref env 8)))
+    (dolist (var variable)
+      (unless (memq var *specials*)
+	(push var lexicals)))
+    (setq lexicals (nreverse lexicals))
     (setq var-local (append lexicals symbol-macro var-local))
     (dolist (decl declare)
       (when (eq (first decl) 'SPECIAL)
 	(dolist (var (rest decl))
-	  (setq var-info (acons var :special var-info))
+	  (push (cons var :special) var-info)
 	  (setq lexicals (remq var lexicals)))))
-    (setq var-info (reduce (lambda (env var) (acons var :lexical env))
-			   lexicals
-			   :initial-value var-info))
-    (setq var-info (reduce (lambda (env var) (acons var :symbol-macro env))
-			   symbol-macro
-			   :initial-value var-info))
     (dolist (var lexicals)
+      (push (cons var :lexical) var-info)
       (push (cons var nil) var-storage))
     (dolist (var symbol-macro)
+      (push (cons var :symbol-macro) var-info)
       (push (cons var nil) var-storage))
-    (setq fn-info (reduce (lambda (env fn) (acons fn :function env))
-			  function
-			  :initial-value fn-info))
-    (setq fn-info (reduce (lambda (env mac) (acons mac :macro env))
-			  macro
-			  :initial-value fn-info))
     (setq fn-local (append function macro fn-local))
     (dolist (fn function)
+      (push (cons fn :function) fn-info)
       (push (cons fn nil) fn-storage))
     (dolist (fn macro)
+      (push (cons fn :macro) fn-info)
       (push (cons fn nil) fn-storage))
     (when block
       (push block block-info))
