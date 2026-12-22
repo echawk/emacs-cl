@@ -113,12 +113,29 @@
 (defvar emacs-cl-khazern-loop nil)
 (defvar emacs-cl-expanding-loop nil)
 
+;; The evaluator expands a macro form each time it evaluates it.  Khazern takes
+;; far longer to expand a LOOP than most loops take to run, and its expansion
+;; depends on the form alone.
+(defvar emacs-cl-loop-expansions (make-hash-table :test 'eq :weakness 'key)
+  "Maps a LOOP form to a copy of it, to notice changes, and its expansion.")
+
 (defun emacs-cl-expand-loop (form environment)
   ;; Khazern's expansion uses LOOP internally.
   (if emacs-cl-expanding-loop
       (FUNCALL emacs-cl-legacy-loop form environment)
-    (let ((emacs-cl-expanding-loop t))
-      (FUNCALL emacs-cl-khazern-loop form environment))))
+    (let ((known (gethash form emacs-cl-loop-expansions)))
+      (if (and known (emacs-cl-same-elements-p form (car known)))
+          (cdr known)
+        (let* ((emacs-cl-expanding-loop t)
+               (expansion (FUNCALL emacs-cl-khazern-loop form environment)))
+          (puthash form (cons (copy-sequence form) expansion)
+                   emacs-cl-loop-expansions)
+          expansion)))))
+
+(defun emacs-cl-same-elements-p (list1 list2)
+  (while (and (consp list1) (consp list2) (eq (car list1) (car list2)))
+    (setq list1 (cdr list1) list2 (cdr list2)))
+  (eq list1 list2))
 
 (defun emacs-cl-install-bootstrap-operators (directory)
   (cond

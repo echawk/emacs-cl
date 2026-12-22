@@ -40,7 +40,10 @@
 					    (binary+ *GENSYM-COUNTER* 1)))))
 	((INTEGERP x)	(values "G" x))
 	(t		(type-error x '(OR STRING INTEGER))))
-    (MAKE-SYMBOL (FORMAT nil "~A~D" prefix suffix))))
+    ;; Macros call this a lot, and FORMAT is slow.
+    (MAKE-SYMBOL (if (and (stringp prefix) (integerp suffix))
+		     (concat prefix (number-to-string suffix))
+		     (FORMAT nil "~A~D" prefix suffix)))))
 
 (DEFVAR *GENSYM-COUNTER* 1)
 

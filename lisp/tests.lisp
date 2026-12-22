@@ -1194,6 +1194,12 @@
 	 collect (list t1 t2)))
   (nil nil nil))
 
+(deftest "a changed loop form is expanded again"
+  (let ((form (list 'loop 'repeat 2 'collect 1)))
+    (list (eval form) (eval form)
+          (progn (setf (third form) 3) (eval form))))
+  ((1 1) (1 1) (1 1 1)))
+
 (deftest "conditional loop accumulators"
   (loop for (key . values) in '((:nicknames one two) (:documentation doc))
         when (eq key :nicknames) append values into nicknames
