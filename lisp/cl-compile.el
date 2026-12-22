@@ -921,9 +921,15 @@ whole form, if compiler macros should see it."
 	  ((not (symbolp name))
 	   (call-code `(funcall ,(compile-callable fn env)) args))
 	  ((setq target (emacs-cl-host-call-target name))
-	   (if (arguments-match-p args (func-arity target))
-	       (deliver-single-value `(,target ,@args))
-	     `(progn ,@args (ERROR 'PROGRAM-ERROR))))
+	   (cond
+	     ((not (arguments-match-p args (func-arity target)))
+	      `(progn ,@args (ERROR 'PROGRAM-ERROR)))
+	     ((emacs-cl-primitive-function-p (symbol-function target))
+	      (deliver-single-value `(,target ,@args)))
+	     ;; Standard functions are subrs too when the runtime is native
+	     ;; code, and may have several values.
+	     (t
+	      (call-code `(,target) args (single-value-function-p name)))))
 	  ((host-symbol-p name)
 	   (call-code `(,name) args (single-value-function-p name)))
 	  (t
