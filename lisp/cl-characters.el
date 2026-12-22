@@ -1,4 +1,4 @@
-;;;; -*- mode: emacs-lisp; lexical-binding: nil -*-
+;;;; -*- mode: emacs-lisp; lexical-binding: t -*-
 ;;;
 ;;; Copyright (C) 2003 Lars Brinkhoff.
 ;;; This file implements operators in chapter 13, Characters.
@@ -13,52 +13,72 @@
 (unless use-character-type-p
   (define-storage-layout char (code)))
 
-(defun CHAR= (&rest chars)
-  (apply #'cl:= (mapcar #'CHAR-CODE chars)))
+(defun compare-characters (function key char chars)
+  "Whether FUNCTION holds between the KEYs of all neighbours in CHAR and CHARS."
+  (let ((code (funcall key char))
+	(result 'T))
+    (dolist (char chars result)
+      (let ((next (funcall key char)))
+	(unless (funcall function code next)
+	  (setq result nil))
+	(setq code next)))))
 
-(defun CHAR/= (&rest chars)
-  (apply #'cl:/= (mapcar #'CHAR-CODE chars)))
-
-(defun CHAR< (&rest chars)
-  (apply #'cl:< (mapcar #'CHAR-CODE chars)))
-
-(defun CHAR> (&rest chars)
-  (apply #'cl:> (mapcar #'CHAR-CODE chars)))
-
-(defun CHAR<= (&rest chars)
-  (apply #'cl:<= (mapcar #'CHAR-CODE chars)))
-
-(defun CHAR>= (&rest chars)
-  (apply #'cl:>= (mapcar #'CHAR-CODE chars)))
+(defun different-characters-p (key char chars)
+  "Whether no two of the KEYs of CHAR and CHARS are equal."
+  (let ((codes (mapcar key (cons char chars)))
+	(result 'T))
+    (while codes
+      (when (memq (pop codes) codes)
+	(setq result nil)))
+    result))
 
 (defun char-upcase-code (char)
-  (CHAR-CODE (CHAR-UPCASE char)))
+  (upcase-code (CHAR-CODE char)))
 
-(defun CHAR-EQUAL (&rest chars)
-  (apply #'cl:= (mapcar #'char-upcase-code chars)))
+(defun CHAR= (char &rest chars)
+  (compare-characters #'eq #'CHAR-CODE char chars))
 
-(defun CHAR-NOT-EQUAL (&rest chars)
-  (apply #'cl:/= (mapcar #'char-upcase-code chars)))
+(defun CHAR/= (char &rest chars)
+  (different-characters-p #'CHAR-CODE char chars))
 
-(defun CHAR-LESSP (&rest chars)
-  (apply #'cl:< (mapcar #'char-upcase-code chars)))
+(defun CHAR< (char &rest chars)
+  (compare-characters #'< #'CHAR-CODE char chars))
 
-(defun CHAR-GREATERP (&rest chars)
-  (apply #'cl:> (mapcar #'char-upcase-code chars)))
+(defun CHAR> (char &rest chars)
+  (compare-characters #'> #'CHAR-CODE char chars))
 
-(defun CHAR-NOT-GREATERP (&rest chars)
-  (apply #'cl:<= (mapcar #'char-upcase-code chars)))
+(defun CHAR<= (char &rest chars)
+  (compare-characters #'<= #'CHAR-CODE char chars))
 
-(defun CHAR-NOT-LESSP (&rest chars)
-  (apply #'cl:>= (mapcar #'char-upcase-code chars)))
+(defun CHAR>= (char &rest chars)
+  (compare-characters #'>= #'CHAR-CODE char chars))
+
+(defun CHAR-EQUAL (char &rest chars)
+  (compare-characters #'eq #'char-upcase-code char chars))
+
+(defun CHAR-NOT-EQUAL (char &rest chars)
+  (different-characters-p #'char-upcase-code char chars))
+
+(defun CHAR-LESSP (char &rest chars)
+  (compare-characters #'< #'char-upcase-code char chars))
+
+(defun CHAR-GREATERP (char &rest chars)
+  (compare-characters #'> #'char-upcase-code char chars))
+
+(defun CHAR-NOT-GREATERP (char &rest chars)
+  (compare-characters #'<= #'char-upcase-code char chars))
+
+(defun CHAR-NOT-LESSP (char &rest chars)
+  (compare-characters #'>= #'char-upcase-code char chars))
 
 (defun CHARACTER (x)
   (cond
     ((CHARACTERP x)			x)
     ((and (STRINGP x) (= (LENGTH x) 1))	(AREF x 0))
-    ((SYMBOLP x)			(CHARACTER (SYMBOL-NAME x)))
+    ((and (SYMBOLP x) (= (LENGTH (SYMBOL-NAME x)) 1))
+     (AREF (SYMBOL-NAME x) 0))
     (t
-     (error "invalid character designator"))))
+     (type-error x '(OR CHARACTER (STRING 1) SYMBOL)))))
 
 (if use-character-type-p
     (fset 'CHARACTERP (symbol-function 'characterp))
@@ -66,55 +86,96 @@
       (vector-and-typep char 'CHARACTER)))
 
 (defun ALPHA-CHAR-P (char)
-  (or (cl:<= 65 (CHAR-CODE char) 90)
-      (cl:<= 97 (CHAR-CODE char) 122)))
+  (let ((code (CHAR-CODE char)))
+    (if (if (< code 128)
+	    (or (<= 65 code 90) (<= 97 code 122))
+	    (memq (get-char-code-property code 'general-category)
+		  '(Lu Ll Lt Lm Lo)))
+	'T nil)))
 
 (defun ALPHANUMERICP (char)
-  (or (DIGIT-CHAR-P char) (ALPHA-CHAR-P char)))
+  (let ((code (CHAR-CODE char)))
+    (if (or (<= 48 code 57)
+	    (and (>= code 128)
+		 (memq (get-char-code-property code 'general-category)
+		       '(Nd Nl No))))
+	'T
+	(ALPHA-CHAR-P char))))
 
-(defun* DIGIT-CHAR (weight &optional (radix 10))
-  (when (cl:< weight radix)
+(defun check-radix (radix)
+  (unless (and (integerp radix) (<= 2 radix 36))
+    (type-error radix '(INTEGER 2 36))))
+
+(defun DIGIT-CHAR (weight &optional radix)
+  (setq radix (or radix 10))
+  (check-radix radix)
+  (unless (and (integerp weight) (>= weight 0))
+    (type-error weight '(INTEGER 0)))
+  (when (< weight radix)
     (CODE-CHAR (if (< weight 10)
 		   (+ 48 weight)
 		   (+ 65 weight -10)))))
 
-(defun* DIGIT-CHAR-P (char &optional (radix 10))
+(defun DIGIT-CHAR-P (char &optional radix)
+  (setq radix (or radix 10))
+  (check-radix radix)
   (let* ((code (CHAR-CODE char))
 	 (n (cond
-	      ((cl:<= 48 code 57) (- code 48))
-	      ((cl:<= 65 code 90) (- code 65 -10))
-	      ((cl:<= 97 code 122) (- code 97 -10))
+	      ((<= 48 code 57) (- code 48))
+	      ((<= 65 code 90) (- code 65 -10))
+	      ((<= 97 code 122) (- code 97 -10))
 	      (t 99))))
     (if (< n radix) n nil)))
 
+(defun graphic-code-p (code)
+  (if (< code 128)
+      (<= 32 code 126)
+      (not (memq (get-char-code-property code 'general-category)
+		 '(Cc Cf Cs Co Cn Zl Zp nil)))))
+
 (defun GRAPHIC-CHAR-P (char)
+  (if (graphic-code-p (CHAR-CODE char)) 'T nil))
+
+(defun STANDARD-CHAR-P (char)
   (let ((code (CHAR-CODE char)))
-    (and (>= code 32) (<= code 126))))
+    (if (or (<= 32 code 126) (eq code 10)) 'T nil)))
 
-(defconst standard-chars
-    "\n abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!$\"'(),_-./:;?+<=>#%&*@[\\]{|}`^~")
+;;; A character has case only if it's half of a pair of characters.  Emacs
+;;; Lisp also maps, say, both k and the Kelvin sign to K or k.
 
-(if use-character-type-p
-    (defun STANDARD-CHAR-P (char)
-      (find char standard-chars))
-    (defun STANDARD-CHAR-P (char)
-      (find (CHAR-CODE char) standard-chars)))
+(defun upcase-code (code)
+  (cond
+    ((<= 97 code 122)	(- code 32))
+    ((< code 128)	code)
+    (t
+     (let ((up (upcase code)))
+       (if (eq (downcase up) code) up code)))))
+
+(defun downcase-code (code)
+  (cond
+    ((<= 65 code 90)	(+ code 32))
+    ((< code 128)	code)
+    (t
+     (let ((down (downcase code)))
+       (if (eq (upcase down) code) down code)))))
 
 (defun CHAR-UPCASE (char)
-  (if (LOWER-CASE-P char)
-      (CODE-CHAR (- (CHAR-CODE char) 32))
-      char))
+  (let* ((code (CHAR-CODE char))
+	 (up (upcase-code code)))
+    (if (eq up code) char (CODE-CHAR up))))
 
 (defun CHAR-DOWNCASE (char)
-  (if (UPPER-CASE-P char)
-      (CODE-CHAR (+ (CHAR-CODE char) 32))
-      char))
+  (let* ((code (CHAR-CODE char))
+	 (down (downcase-code code)))
+    (if (eq down code) char (CODE-CHAR down))))
 
 (defun UPPER-CASE-P (char)
-  (cl:<= 65 (CHAR-CODE char) 90))
+  (let ((code (CHAR-CODE char)))
+    (if (eq (downcase-code code) code) nil 'T)))
 
 (defun LOWER-CASE-P (char)
-  (cl:<= 97 (CHAR-CODE char) 122))
+  (let ((code (CHAR-CODE char)))
+    (if (eq (upcase-code code) code) nil 'T)))
 
 (defun BOTH-CASE-P (char)
   (or (UPPER-CASE-P char) (LOWER-CASE-P char)))
@@ -122,7 +183,9 @@
 (if use-character-type-p
     (fset 'CHAR-CODE (symbol-function 'char-to-int))
     (defun CHAR-CODE (char)
-      (char-code char)))
+      (if (vector-and-typep char 'CHARACTER)
+	  (char-code char)
+	  (type-error char 'CHARACTER))))
 
 (fset 'CHAR-INT (symbol-function 'CHAR-CODE))
 
@@ -138,24 +201,24 @@
 
 (DEFCONSTANT CHAR-CODE-LIMIT (1+ (max-char)))
 
+(defconst char-names
+  '((8 . "Backspace") (9 . "Tab") (10 . "Newline") (10 . "Linefeed")
+    (12 . "Page") (13 . "Return") (32 . "Space") (127 . "Rubout")
+    (0 . "Nul") (0 . "Null")))
+
 (defun NAME-CHAR (name)
-  (let ((string (STRING name)))
+  (let* ((string (el-string (STRING name)))
+	 (entry (rassoc* string char-names :test #'equalp))
+	 (case-fold-search t))
     (cond
-      ((equalp string "Backspace")	(ch 8))
-      ((equalp string "Tab")		(ch 9))
-      ((equalp string "Newline")	(ch 10))
-      ((equalp string "Linefeed")	(ch 10))
-      ((equalp string "Page")		(ch 12))
-      ((equalp string "Return")		(ch 13))
-      ((equalp string "Space")		(ch 32))
-      ((equalp string "Rubout")		(ch 127)))))
+      (entry
+       (CODE-CHAR (car entry)))
+      ((string-match "\\`U\\([0-9A-F]+\\)\\'" string)
+       (CODE-CHAR (string-to-number (match-string 1 string) 16))))))
 
 (defun CHAR-NAME (char)
-  (case (CHAR-CODE char)
-    (8		"Backspace")
-    (9		"Tab")
-    (10		"Newline")
-    (12		"Page")
-    (13		"Return")
-    (32		"Space")
-    (127	"Rubout")))
+  (let ((code (CHAR-CODE char)))
+    (or (cdr (assq code char-names))
+	(if (graphic-code-p code)
+	    nil
+	    (format "U%04X" code)))))

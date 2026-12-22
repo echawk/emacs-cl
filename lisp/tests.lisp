@@ -273,6 +273,15 @@
   (concatenate 'string '(#\A #\Space #\( #\) #\* #\# #\\ #\"))
   "A ()*#\\\"")
 
+(deftest "character case and classes beyond ASCII"
+  (let ((lower (code-char 233)) (upper (code-char 201)) (kanji (code-char 26085)))
+    (list (char= (char-upcase lower) upper) (char-equal lower upper)
+          (upper-case-p upper) (both-case-p kanji) (alpha-char-p kanji)
+          (char/= #\a #\b #\a) (char< #\a #\b #\c)
+          (char= (name-char (char-name (code-char 1))) (code-char 1))
+          (handler-case (char-code 'a) (type-error (c) (type-error-datum c)))))
+  (#t #t #t nil #t nil #t #t a))
+
 (deftest "suppressing undefined reader macros"
   (read-from-string "#-emacs-cl #% 1 2")
   2)
@@ -622,6 +631,76 @@
           (length v) (aref v 1) (aref v 3)
           (eq v (adjust-array v 1)) (length v) (aref v 0)))
   (#t 4 20 0 #t 1 10))
+
+(deftest "multidimensional specialized arrays"
+  (let ((bits (make-array '(2 3) :element-type 'bit
+                                 :initial-contents '((0 1 1) (1 0 0))))
+        (chars (make-array '(2 2) :element-type 'character
+                                  :initial-element #\a)))
+    (setf (aref chars 1 0) #\b)
+    (list (aref bits 1 0) (aref (bit-not bits) 1 0) (array-dimensions bits)
+          (row-major-aref chars 2) (aref chars 0 1)
+          (array-element-type chars)))
+  (1 0 (2 3) #\b #\a character))
+
+(deftest "array subscripts are checked in every dimension"
+  (let ((a (make-array '(2 3))))
+    (list (array-in-bounds-p a 1 2) (array-in-bounds-p a 0 3)
+          (handler-case (aref a 0 3) (error () :error))
+          (handler-case (aref a 1) (error () :error))))
+  (#t nil :error :error))
+
+(deftest "displaced arrays share elements at an offset"
+  (let* ((a (make-array '(2 3) :initial-contents '((1 2 3) (4 5 6))))
+         (v (make-array 4 :displaced-to a :displaced-index-offset 1))
+         (w (make-array 2 :displaced-to v :displaced-index-offset 2)))
+    (setf (aref w 0) :new)
+    (list (aref a 1 0) (coerce v 'list) (subseq v 2) (length w)
+          (multiple-value-list (array-displacement w))
+          (eq (array-displacement v) a)
+          (multiple-value-list (array-displacement #(1)))))
+  (:new (2 3 :new 5) #(:new 5) 2 (#(2 3 :new 5) 2) #t (nil 0)))
+
+(deftest "simple arrays are neither adjustable nor have fill pointers"
+  (mapcar (lambda (a)
+            (list (typep a 'simple-array) (adjustable-array-p a)
+                  (array-has-fill-pointer-p a)))
+          (list (make-array '(2 2)) (make-array 2 :adjustable t)
+                (make-array 2 :fill-pointer 0)
+                (make-array 2 :displaced-to (make-array 4))))
+  ((#t nil nil) (nil #t nil) (nil #t #t) (nil #t nil)))
+
+(deftest "vector-push-extend keeps the element type"
+  (let ((s (make-array 1 :element-type 'character :fill-pointer 0
+                         :adjustable t))
+        (b (make-array 1 :element-type 'bit :fill-pointer 0 :adjustable t)))
+    (list (vector-push #\a s) (vector-push #\b s) (vector-push-extend #\b s)
+          s (vector-pop s) (fill-pointer s)
+          (vector-push-extend 1 b) (vector-push-extend 0 b) b
+          (array-element-type b)))
+  (0 nil 1 "ab" #\b 1 0 1 #*10 bit))
+
+(deftest "adjust-array keeps elements by subscript"
+  (let ((a (make-array '(2 3) :adjustable t
+                              :initial-contents '((1 2 3) (4 5 6)))))
+    (list (eq a (adjust-array a '(3 2) :initial-element 0))
+          (equalp a #2a((1 2) (4 5) (0 0)))))
+  (#t #t))
+
+(deftest "bit operations"
+  (list (bit-and #*0011 #*0101) (bit-andc1 #*0011 #*0101)
+        (bit-andc2 #*0011 #*0101) (bit-eqv #*0011 #*0101)
+        (bit-ior #*0011 #*0101) (bit-nand #*0011 #*0101)
+        (bit-nor #*0011 #*0101) (bit-orc1 #*0011 #*0101)
+        (bit-orc2 #*0011 #*0101) (bit-xor #*0011 #*0101)
+        (let ((a (copy-seq #*0011))) (list (eq a (bit-not a t)) a)))
+  (#*0001 #*0100 #*0010 #*1001 #*0111 #*1110 #*1000 #*1101 #*1011 #*0110
+   (#t #*1100)))
+
+(deftest "typep returns one value and accepts deftyped class objects"
+  (list (multiple-value-list (typep 1 '(integer 0 2)))
+        (multiple-value-list (typep #(1) (find-class 'vector))))
+  ((#t) (#t)))
 
 (defgeneric precedence-example (left right)
   (:argument-precedence-order right left))
@@ -1102,6 +1181,22 @@
    (2 3 nil)
    (nil 3 3)))
 
+(deftest "string comparisons with bounds return an index in the first string"
+  (list (string/= "abc" "abd") (string/= "abc" "abc")
+        (string< "xxabc" "abd" :start1 2)
+        (string-lessp "ABC" "xabd" :start2 1)
+        (string-not-equal "aB" "Ab") (string= "xabx" "ab" :start1 1 :end1 3)
+        (handler-case (string= "ab" "ab" :end1 3) (type-error () :error)))
+  (2 nil 4 2 nil #t :error))
+
+(deftest "string case conversion preserves the argument"
+  (let ((s (make-array 5 :element-type 'character :fill-pointer 3
+                         :initial-contents "aBcde")))
+    (list (string-upcase s) (string-capitalize "foo BAR 2bAz" :start 1)
+          (string-downcase "ABCD" :start 1 :end 3) (copy-seq s)
+          (eq s (nstring-upcase s)) s))
+  ("ABC" "fOo Bar 2baz" "AbcD" "aBc" #t "ABC"))
+
 ; (unless (or (= *emacs-version* 20)
 ; 	    (el:|featurep| 'el:|xemacs|))
 ;   (deftest "printing circular structures"
@@ -1270,6 +1365,60 @@
          (below (/ (1- denominator) denominator)))
     (list (< below 1 above) (<= below above above) (<= above 1)))
   (#t #t nil))
+
+(deftest "comparing a ratio with a float is exact"
+  (list (= 1/3 (/ 1.0 3)) (< (/ 1.0 3) 1/3) (= 1/2 0.5) (<= 1/2 0.5))
+  (nil #t #t #t))
+
+(deftest "compiled arithmetic evaluates its arguments once, in order"
+  (let ((x 1))
+    (flet ((next () (incf x)))
+      (list (> (next) (next)) (- (next) (next) (next)) (+ x (setq x 1/2))
+            (multiple-value-list (+ 1 (floor 5 2)))
+            (= x 0.5) (/= x 1 x) (1+ x) (* x x 2.0))))
+  (nil -7 13/2 (3) #t nil 3/2 0.5))
+
+(deftest "arithmetic signals standard errors"
+  (mapcar (lambda (fn) (handler-case (funcall fn)
+                         (division-by-zero () :zero)
+                         (floating-point-overflow () :overflow)
+                         (type-error (c) (type-error-datum c))))
+          (list (lambda () (/ 1 0)) (lambda () (floor 1 0))
+                (lambda () (mod 1 0)) (lambda () (expt 0 -1))
+                (lambda () (exp 1000)) (lambda () (float (expt 10 400)))
+                (lambda () (+ 1 :a)) (lambda () (< #c(1 2) 1))
+                (lambda () (gcd 2 1.5))))
+  (:zero :zero :zero :zero :overflow :overflow :a #c(1 2) 1.5))
+
+(deftest "exact complex arithmetic"
+  (list (* #c(0 1) #c(0 1)) (/ #c(1 2) #c(3 4)) (expt #c(1 1) -2)
+        (expt #c(1 1) 0) (- #c(1 1) #c(0 1)) (conjugate 2) (phase 2))
+  (-1 #c(11/25 2/25) #c(0 -1/2) 1 1 2 0))
+
+(deftest "elementary functions of complex numbers"
+  (flet ((near (x y) (< (abs (- x y)) 1d-14)))
+    (list (sqrt -4) (near (expt (sqrt #c(3 4)) 2) #c(3 4))
+          (near (exp (log #c(1 -2))) #c(1 -2))
+          (near (sin (asin 2)) 2) (near (cos (acos #c(1 2))) #c(1 2))
+          (near (tan (atan #c(1 2))) #c(1 2))
+          (near (sinh (asinh #c(1 2))) #c(1 2))
+          (near (cosh (acosh -2)) -2) (near (tanh (atanh 3)) 3)
+          (near (log -1) (complex 0 pi)) (near (atan 1 -1) (* 3/4 pi))))
+  (#c(0.0 2.0) #t #t #t #t #t #t #t #t #t #t))
+
+(deftest "rationalize finds the simplest rational"
+  (list (rationalize 0.1) (rationalize -0.75) (rationalize 1d20)
+        (= (float (rationalize pi) pi) pi) (rational 0.1))
+  (1/10 -3/4 100000000000000000000 #t 3602879701896397/36028797018963968))
+
+(deftest "random states are independent"
+  (let* ((s (make-random-state)) (r (make-random-state s))
+         (n (expt 10 40)))
+    (list (equal (list (random 100 s) (random 1.0 s) (random n s))
+                 (list (random 100 r) (random 1.0 r) (random n r)))
+          (random-state-p (make-random-state t)) (random 1)
+          (handler-case (random 0) (type-error () :error))))
+  (#t #t 0 :error))
 
 (deftest "round uses the nearest even quotient and exact rational remainder"
   (let ((denominator (ash 1 2048)))
@@ -1450,6 +1599,21 @@
         (logbitp (ash 1 100) -1) (logbitp (ash 1 100) 1)
         (integer-length -1) (integer-length -4))
   (#t nil #t nil 0 2))
+
+(deftest "byte places"
+  (let ((x 5) (y 5))
+    (setf (ldb (byte 2 1) x) 1 (mask-field (byte 2 1) y) 0)
+    (list x y (dpb 3 (byte 2 4) 0) (ldb (byte 4 2) -1) (logcount -8)
+          (logeqv 1 2)))
+  (3 1 48 15 3 -4))
+
+(deftest "parse-integer bounds and junk"
+  (list (multiple-value-list (parse-integer " -12 "))
+        (multiple-value-list (parse-integer "x7fz" :start 1 :radix 16
+                                                   :junk-allowed t))
+        (multiple-value-list (parse-integer "" :junk-allowed t))
+        (handler-case (parse-integer "12x") (parse-error () :error)))
+  ((-12 5) (127 3) (nil 0) :error))
 
 (deftest "startup installs the bundled Common Lisp operators"
   (list (every (lambda (feature) (member feature *features*))

@@ -1,4 +1,4 @@
-;;;; -*- mode: emacs-lisp; lexical-binding: nil -*-
+;;;; -*- mode: emacs-lisp; lexical-binding: t -*-
 ;;;
 ;;; Copyright (C) 2003, 2004 Lars Brinkhoff.
 ;;; This file implements operators in chapter 16, Strings.
@@ -87,148 +87,153 @@
     ((CHARACTERP x)	(MAKE-STRING 1 (kw INITIAL-ELEMENT) x))
     (t			(type-error x '(OR STRING SYMBOL CHARACTER)))))
 
-(cl:defun STRING-UPCASE (string &KEY (START 0) END)
-  (NSTRING-UPCASE (COPY-SEQ (STRING string)) (kw START) START (kw END) END))
+(defun string-range-end (string start end)
+  "Check START and END, and return the index they designate as the end."
+  (let ((length (LENGTH string)))
+    (unless end
+      (setq end length))
+    (unless (and (integerp end) (<= 0 end length))
+      (type-error end (list 'INTEGER 0 length)))
+    (unless (and (integerp start) (<= 0 start end))
+      (type-error start (list 'INTEGER 0 end)))
+    end))
 
-(cl:defun STRING-DOWNCASE (string &KEY (START 0) END)
-  (NSTRING-DOWNCASE (COPY-SEQ (STRING string)) (kw START) START (kw END) END))
-
-(cl:defun STRING-CAPITALIZE (string &KEY (START 0) (END (LENGTH string)))
-  (NSTRING-CAPITALIZE (COPY-SEQ (STRING string))
-		      (kw START) START (kw END) END))
+(defun nstring-map (function string start end)
+  "Replace each character code in part of STRING by what FUNCTION returns."
+  (unless (STRINGP string)
+    (type-error string 'STRING))
+  (setq end (string-range-end string start end))
+  (let ((storage (array-own-storage string))
+	(i start))
+    (while (< i end)
+      (let* ((code (if storage
+		       (aref storage i)
+		       (CHAR-CODE (ROW-MAJOR-AREF string i))))
+	     (new (funcall function code)))
+	(unless (eq new code)
+	  (if storage
+	      (aset storage i new)
+	      (set-row-major-aref string i (CODE-CHAR new)))))
+      (setq i (1+ i))))
+  string)
 
 (cl:defun NSTRING-UPCASE (string &KEY (START 0) END)
-  (setq string (STRING string))
-  (unless END
-    (setq END (LENGTH string)))
-  (do ((i START (1+ i)))
-      ((eq i END) string)
-    (setf (CHAR string i) (CHAR-UPCASE (CHAR string i)))))
+  (nstring-map #'upcase-code string START END))
 
 (cl:defun NSTRING-DOWNCASE (string &KEY (START 0) END)
-  (setq string (STRING string))
-  (unless END
-    (setq END (LENGTH string)))
-  (do ((i START (1+ i)))
-      ((eq i END) string)
-    (setf (CHAR string i) (CHAR-DOWNCASE (CHAR string i)))))
+  (nstring-map #'downcase-code string START END))
 
-(cl:defun NSTRING-CAPITALIZE (string &KEY (START 0) (END (LENGTH string)))
+(cl:defun NSTRING-CAPITALIZE (string &KEY (START 0) END)
+  (let ((in-word-p nil))
+    (nstring-map (lambda (code)
+		   (prog1 (if in-word-p
+			      (downcase-code code)
+			      (upcase-code code))
+		     (setq in-word-p (ALPHANUMERICP (CODE-CHAR code)))))
+		 string START END)))
+
+(cl:defun STRING-UPCASE (string &KEY (START 0) END)
+  (nstring-map #'upcase-code (COPY-SEQ (STRING string)) START END))
+
+(cl:defun STRING-DOWNCASE (string &KEY (START 0) END)
+  (nstring-map #'downcase-code (COPY-SEQ (STRING string)) START END))
+
+(cl:defun STRING-CAPITALIZE (string &KEY (START 0) END)
+  (NSTRING-CAPITALIZE (COPY-SEQ (STRING string)) (kw START) START (kw END) END))
+
+(defun trim-string (bag string leftp rightp)
   (setq string (STRING string))
-  (do* ((i START (1+ i))
-	(in-word-p nil))
-       ((eq i END)
-	string)
-    (let* ((char (CHAR string i))
-	   (alnump (ALPHANUMERICP char)))
-      (when alnump
-	(setf (CHAR string i)
-	      (if in-word-p (CHAR-DOWNCASE char) (CHAR-UPCASE char))))
-      (setq in-word-p alnump))))
+  (let ((codes nil)
+	(start 0)
+	(end (LENGTH string)))
+    (dosequence (char bag)
+      (when (CHARACTERP char)
+	(push (CHAR-CODE char) codes)))
+    (when leftp
+      (while (and (< start end)
+		  (memq (CHAR-CODE (CHAR string start)) codes))
+	(incf start)))
+    (when rightp
+      (while (and (< start end)
+		  (memq (CHAR-CODE (CHAR string (1- end))) codes))
+	(decf end)))
+    (SUBSEQ string start end)))
 
 (defun STRING-TRIM (chars string)
-  (STRING-LEFT-TRIM chars (STRING-RIGHT-TRIM chars string)))
+  (trim-string chars string t t))
 
 (defun STRING-LEFT-TRIM (chars string)
-  (setq string (STRING string))
-  (let ((i 0)
-	(len (LENGTH string)))
-    (while (and (< i len) (FIND (CHAR string i) chars))
-      (incf i))
-    (SUBSEQ string i)))
+  (trim-string chars string t nil))
 
 (defun STRING-RIGHT-TRIM (chars string)
-  (setq string (STRING string))
-  (let* ((i (1- (LENGTH string))))
-    (while (and (>= i 0) (FIND (CHAR string i) chars))
-      (decf i))
-    (SUBSEQ string 0 (1+ i))))
+  (trim-string chars string nil t))
 
-(cl:defun STRING= (string1 string2 &KEY (START1 0) END1 (START2 0) END2)
-  (setq string1 (el-string (STRING string1)))
-  (setq string2 (el-string (STRING string2)))
-  (string= (substring string1 START1 END1)
-	   (substring string2 START2 END2)))
+(defun string-order (string1 string2 start1 end1 start2 end2 fold-case)
+  "Compare parts of two string designators.  Return a cons of the first index
+in STRING1 where they differ, and a negative number if STRING1 is less,
+zero if the strings are equal, or a positive number if STRING1 is greater."
+  (setq string1 (el-string (STRING string1))
+	string2 (el-string (STRING string2))
+	end1 (string-range-end string1 start1 end1)
+	end2 (string-range-end string2 start2 end2))
+  (let ((order (compare-strings string1 start1 end1 string2 start2 end2
+				fold-case)))
+    (if (eq order t)
+	(cons end1 0)
+	(cons (+ start1 (abs order) -1) order))))
 
-(cl:defun STRING/= (string1 string2 &KEY (START1 0) END1 (START2 0) END2)
-  (not (STRING= string1 string2 (kw START1) START1 (kw END1) END1
-				(kw START2) START2 (kw END2) END2)))
+(defmacro define-string-comparison (name fold-case result)
+  "Define a function which returns RESULT, a form with the variables INDEX and
+ORDER bound to the parts of what `string-order' returns."
+  `(cl:defun ,name (string1 string2 &KEY (START1 0) END1 (START2 0) END2)
+     (let* ((result (string-order string1 string2 START1 END1 START2 END2
+				  ,fold-case))
+	    (index (car result))
+	    (order (cdr result)))
+       ,result)))
 
-(defun cl-string-cmp (string1 string2)
-  (let ((len1 (LENGTH string1))
-	(len2 (LENGTH string2))
-	(i 0))
-    (loop
-     (when (= i len1)
-       (return (cl:values i (if (= i len2) 0 -1))))
-     (when (= i len2)
-       (return (cl:values i 1)))
-     (let ((c1 (CHAR string1 i))
-	   (c2 (CHAR string2 i)))
-       (cond
-	 ((CHAR< c1 c2) (return (cl:values i -1)))
-	 ((CHAR> c1 c2) (return (cl:values i 1)))
-	 (t (incf i)))))))
+(define-string-comparison STRING= nil
+  (if (= order 0) 'T nil))
 
-(cl:defun STRING< (string1 string2 &KEY (START1 0) END1 (START2 0) END2)
-  (MULTIPLE-VALUE-BIND (index cmp)
-      (cl-string-cmp (SUBSEQ (STRING string1) START1 END1)
-		     (SUBSEQ (STRING string2) START2 END2))
-    (when (minusp cmp)
-      index)))
+(define-string-comparison STRING/= nil
+  (if (= order 0) nil index))
 
-(cl:defun STRING> (string1 string2 &KEY (START1 0) END1 (START2 0) END2)
-  (MULTIPLE-VALUE-BIND (index cmp)
-      (cl-string-cmp (SUBSEQ (STRING string1) START1 END1)
-		     (SUBSEQ (STRING string2) START2 END2))
-    (when (plusp cmp)
-      index)))
+(define-string-comparison STRING< nil
+  (if (< order 0) index nil))
 
-(cl:defun STRING<= (string1 string2 &KEY (START1 0) END1 (START2 0) END2)
-  (MULTIPLE-VALUE-BIND (index cmp)
-      (cl-string-cmp (SUBSEQ (STRING string1) START1 END1)
-		     (SUBSEQ (STRING string2) START2 END2))
-    (when (not (plusp cmp))
-      index)))
+(define-string-comparison STRING> nil
+  (if (> order 0) index nil))
 
-(cl:defun STRING>= (string1 string2 &KEY (START1 0) END1 (START2 0) END2)
-  (MULTIPLE-VALUE-BIND (index cmp)
-      (cl-string-cmp (SUBSEQ (STRING string1) START1 END1)
-		     (SUBSEQ (STRING string2) START2 END2))
-    (when (not (minusp cmp))
-      index)))
+(define-string-comparison STRING<= nil
+  (if (<= order 0) index nil))
 
-(cl:defun STRING-EQUAL (string1 string2 &KEY (START1 0) END1 (START2 0) END2)
-  (string= (substring (STRING-UPCASE string1) START1 END1)
-	   (substring (STRING-UPCASE string2) START2 END2)))
+(define-string-comparison STRING>= nil
+  (if (>= order 0) index nil))
 
-(cl:defun STRING-NOT-EQUAL (string1 string2 &KEY (START1 0) END1
-			                         (START2 0) END2)
-  (not (STRING-EQUAL string1 string2 (kw START1) START1 (kw END1) END1
-				     (kw START2) START2 (kw END2) END2)))
+(define-string-comparison STRING-EQUAL t
+  (if (= order 0) 'T nil))
 
-(cl:defun STRING-LESSP (string1 string2 &KEY (START1 0) END1 (START2 0) END2)
-  (STRING< (substring (STRING-UPCASE string1) START1 END1)
-	   (substring (STRING-UPCASE string2) START1 END1)))
+(define-string-comparison STRING-NOT-EQUAL t
+  (if (= order 0) nil index))
 
-(cl:defun STRING-GREATERP (string1 string2 &KEY (START1 0) END1
-						(START2 0) END2)
-  (STRING> (substring (STRING-UPCASE string1) START1 END1)
-	   (substring (STRING-UPCASE string2) START1 END1)))
+(define-string-comparison STRING-LESSP t
+  (if (< order 0) index nil))
 
-(cl:defun STRING-NOT-GREATERP (string1 string2 &KEY (START1 0) END1
-						    (START2 0) END2)
-  (STRING<= (substring (STRING-UPCASE string1) START1 END1)
-	    (substring (STRING-UPCASE string2) START1 END1)))
+(define-string-comparison STRING-GREATERP t
+  (if (> order 0) index nil))
 
-(cl:defun STRING-NOT-LESSP (string1 string2 &KEY (START1 0) END1
-						 (START2 0) END2)
-  (STRING>= (substring (STRING-UPCASE string1) START1 END1)
-	    (substring (STRING-UPCASE string2) START1 END1)))
+(define-string-comparison STRING-NOT-GREATERP t
+  (if (<= order 0) index nil))
+
+(define-string-comparison STRING-NOT-LESSP t
+  (if (>= order 0) index nil))
 
 (defun STRINGP (object)
-  (or (stringp object)
-      (vector-and-typep object 'STRING)))
+  (if (or (stringp object)
+	  (vector-and-typep object 'STRING)
+	  (vector-and-typep object 'nil-vector))
+      'T
+      nil))
 
 (if use-character-type-p
     (cl:defun MAKE-STRING (size &KEY INITIAL-ELEMENT ELEMENT-TYPE)
