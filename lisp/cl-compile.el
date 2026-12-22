@@ -287,17 +287,31 @@ returning from them takes no more than evaluating to the value.")
      ,@body))
 
 (defun compile1 (form)
-  (let* ((*compile-memory-literals* (vector (make-symbol "literals") nil 0))
-         (compiled (compile2 form))
+  ;; Emacs may merge equal constants or copy them, so the code refers to its
+  ;; literals through a variable.
+  (let* ((native emacs-cl-native-compiler)
+	 (variable (if native
+		       (intern (format "--emacs-cl-literals-%d"
+				       (incf *literal-counter*)))
+		     (make-symbol "literals")))
+	 (*compile-memory-literals* (vector variable nil 0))
+         (code (compile2 form))
+	 (literals (vconcat (nreverse (aref *compile-memory-literals* 1))))
          (lexical-binding t))
-    (when emacs-cl-native-compiler
-      (emacs-cl-require-native-compiler))
-    ;; Emacs may merge equal constants or copy them, so the literals are
-    ;; passed in rather than being part of the code.
-    (funcall (with-host-compiler
-	      (funcall (if emacs-cl-native-compiler #'native-compile #'byte-compile)
-		       `(lambda (,(aref *compile-memory-literals* 0)) ,compiled)))
-             (vconcat (nreverse (aref *compile-memory-literals* 1))))))
+    (cond
+      (native
+       ;; Emacs doesn't make native code of closures, so this variable can't
+       ;; be lexical.
+       (emacs-cl-require-native-compiler)
+       (set variable literals)
+       (with-host-compiler
+	(if (eq (car-safe code) 'function)
+	    (native-compile (second code))
+	  (funcall (native-compile `(lambda () ,code))))))
+      (t
+       (funcall (with-host-compiler
+		 (byte-compile `(lambda (,variable) ,code)))
+		literals)))))
 
 (defun emacs-cl-primitive-function-p (function)
   (and (subrp function)
