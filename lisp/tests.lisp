@@ -643,6 +643,56 @@
       (:argument-precedence-order right left)))
   (:right :left :invalid))
 
+(defvar *struct-default* 0)
+(defstruct (test-point (:conc-name pt-) (:constructor test-point (x &optional y &aux (z x)))
+                       (:constructor make-test-point))
+  "A point."
+  x (y (incf *struct-default*) :read-only t) z)
+(defstruct (test-point-3d (:include test-point (x 10)) (:conc-name pt-)) w)
+(defstruct (test-row (:type list) :named (:initial-offset 1)) a (b 2))
+(defstruct (test-wide-row (:type list) :named (:include test-row) (:initial-offset 2)) c)
+
+(deftest "defstruct options"
+  (let* ((*struct-default* 0)
+         (p (test-point 1))
+         (q (make-test-point-3d :w 4)))
+    (setf (pt-x p) 7)
+    (list (pt-x p) (pt-y p) (pt-z p) (pt-x q) (pt-y q) (pt-w q)
+          (test-point-p q) (test-point-3d-p p) (typep q 'test-point)
+          (handler-case (pt-w p) (type-error () :type-error))
+          (documentation 'test-point 'structure)
+          (equalp p (copy-test-point p))
+          (make-test-row :a 1)
+          (make-test-wide-row :a 1 :c 3)
+          (test-row-p (make-test-wide-row))
+          (test-wide-row-c (make-test-wide-row :c 5))
+          (typep (find-class 'test-point) 'structure-class)))
+  (7 1 1 10 2 4 #t nil #t :type-error "A point." #t (nil test-row 1 2)
+   (nil test-row 1 2 nil nil test-wide-row 3) #t 5 #t))
+
+(deftest "universal time round trip"
+  (list (multiple-value-list (decode-universal-time 0 0))
+        (multiple-value-list (decode-universal-time 3913056000 -1/2))
+        (encode-universal-time 0 30 0 1 1 2024 -1/2)
+        (let ((now (get-universal-time)))
+          (= now (apply #'encode-universal-time
+                        (subseq (multiple-value-list (decode-universal-time now))
+                                0 6)))))
+  ((0 0 0 1 1 1900 0 nil 0) (0 30 0 1 1 2024 0 nil -1/2) 3913056000 #t))
+
+(deftest "compile-file pathnames and load designators"
+  (list (equal (pathname-directory (compile-file-pathname "a/b.lisp"))
+               (pathname-directory (merge-pathnames "a/b.lisp")))
+        (equal (pathname-directory
+                (compile-file-pathname "a/b.lisp" :output-file "c/d"))
+               (pathname-directory (merge-pathnames "c/d")))
+        (load (make-string-input-stream "(defun loaded-from-string () 3)"))
+        (loaded-from-string)
+        (load "no-such-file" :if-does-not-exist nil)
+        (handler-case (load "no-such-file") (file-error () :file-error))
+        (multiple-value-list (with-compilation-unit () (values 1 2))))
+  (#t #t #t 3 nil :file-error (1 2)))
+
 (deftest "compile-file"
   (progn
     (with-open-file (f "temporary.lisp" :direction :output)
@@ -713,8 +763,57 @@
                 (block nil
                   (handler-bind ((error (lambda (c) (return (type-of c)))))
                     (funcall function))))
-               results :test #'equal))
+               results :test #'equalp))
     (if (null (rest results)) (first results) (cons :differ results))))
+
+(define-modify-macro test-appendf (&optional first &rest more) append)
+(defsetf test-ends (list &key from-end) (start end)
+  `(if ,from-end
+       (progn (setf (car ,list) ,end) (values ,end ,start))
+       (progn (setf (car ,list) ,start) (values ,start ,end))))
+
+(deftest "setf expansions work in all modes"
+  (mapcar #'values-in-all-modes
+          '((let ((x (vector 1 2 3)) (i 0))
+              (setf (apply #'aref x (incf i) nil) :new)
+              (list x i))
+            (let (a b c d)
+              (setf (values a (values b c) d) (values 1 2 3))
+              (list a b c d))
+            (let ((v (vector '(a) '(b))) (i 0))
+              (test-appendf (svref v (incf i)) '(c) '(d))
+              v)
+            (let ((l (list 0)))
+              (list (multiple-value-list
+                     (setf (test-ends l :from-end t) (values 1 2)))
+                    l))
+            (let ((x (list 1 2)))
+              (funcall #'(setf cadr) 3 x)
+              x)
+            (let ((i 0) (x (list nil)))
+              (symbol-macrolet ((y (car (progn (incf i) x))))
+                (multiple-value-setq (y) i))
+              x)
+            (let ((x 1) (y 2))
+              (multiple-value-list (shiftf (values x y) (floor 10 3))))))
+  (((#(1 :new 3) 1)) ((1 2 nil 3)) (#((a) (b c d))) (((2 1) (2)))
+   ((1 3)) ((1)) ((1 2))))
+
+(deftest "typecase, iteration and structures work in all modes"
+  (mapcar #'values-in-all-modes
+          '((typecase 1 (t :good) (otherwise :bad))
+            (let ((n 0))
+              (list (dotimes (i (incf n 3) (list i n))
+                      (declare (type integer i))
+                      (when (< i 2) (go skip))
+                      (incf n 10)
+                      skip)
+                    (dotimes (i -3 i))))
+            (let ((x :good))
+              (declare (special x))
+              (let ((x :bad)) (do () (t x) (declare (special x)))))
+            (equalp (list 1 #\a "ab" (vector 'x)) (list 1.0 #\A "AB" (vector 'x)))))
+  ((:good) (((3 13) 0)) (:good) (#t)))
 
 (deftest "special parameters are bound in all modes"
   (mapcar #'values-in-all-modes
@@ -1151,6 +1250,20 @@
 (defmacro foo1 (&whole w) (cdr w))
 (defmacro foo2 (&whole w x) `(cons ',x ',w))
 (defmacro foo3 (&rest x) `',x)
+
+(deftest "destructuring binds sequentially and checks its argument"
+  (let ((outer 5))
+    (list
+     (destructuring-bind (a &key b (c a) ((:d (d1 d2)) '(3 4) dp)) '(1 :b 2)
+       (list a b c d1 d2 dp))
+     (destructuring-bind (&whole (a . b) c . d) '(1 . 2) (list a b c d))
+     (destructuring-bind (&optional (a outer)) nil (declare (special outer)) a)
+     (mapcar (lambda (args)
+               (handler-case (destructuring-bind (a () &key b) args (list a b))
+                 (program-error () :error)))
+             '((1 () :b 2) (1 (2)) (1 ()) (1 () :c 2) (1 () :b) (1)
+               (1 () :c 2 :allow-other-keys t)))))
+  ((1 2 1 3 4 nil) (1 2 1 2) 5 ((1 2) :error (1 nil) :error :error :error (1 nil))))
 
 (deftest "defmacro"
   (list

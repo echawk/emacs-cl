@@ -9,6 +9,8 @@
 
 (defvar *setf-definitions* (make-hash-table))
 
+(defvar *setf-expanders* (make-hash-table))
+
 (unless (fboundp 'functionp)
   (defun functionp (object)
     (or (subrp object)
@@ -17,6 +19,8 @@
 	     (eq (car object) 'lambda)))))
 
 (defun APPLY (fn &rest args)
+  (unless args
+    (ERROR 'PROGRAM-ERROR))
   (setq nvals 1 mvals nil)
   (cond
     ((COMPILED-FUNCTION-P fn)
@@ -26,12 +30,18 @@
 		       (append (butlast args)
 			       (car (last args)))
 		       (interp-fn-env fn)))
-    ((functionp fn)
+    ((host-lambda-p fn)
      (apply #'apply fn args))
-    ((or (symbolp fn) (consp fn))
-     (apply #'APPLY (FDEFINITION fn) args))
     (t
-     (type-error fn '(OR FUNCTION SYMBOL CONS)))))
+     (apply #'APPLY (designated-function fn) args))))
+
+(defun designated-function (designator)
+  "The function that a symbol or function name designates."
+  (unless (or (symbolp designator) (setf-name-p designator))
+    (type-error designator '(OR FUNCTION SYMBOL)))
+  (or (FDEFINITION designator)
+      ;; A macro or a special operator.
+      (ERROR 'UNDEFINED-FUNCTION (kw NAME) designator)))
 
 (defun function-block-name (name)
   (cond
@@ -59,11 +69,11 @@
      (not-function-name-error name)))
   (when (fboundp 'set-function-name)
     (set-function-name fn name))
-  name)
+  (cl:values name))
 
 (defun setf-name-p (name)
-  (and (consp name)
-       (eq (car name) 'SETF)
+  (and (eq (car-safe name) 'SETF)
+       (consp (cdr name))
        (symbolp (cadr name))
        (null (cddr name))))
 
@@ -81,12 +91,20 @@
 	     (SYMBOL-FUNCTION name)
 	     (symbol-function name))))
     ((setf-name-p name)
-     (let ((fn (gethash (second name) *setf-definitions*)))
-       (if (null fn)
-	   (ERROR 'UNDEFINED-FUNCTION (kw NAME) name)
-	   fn)))
+     (or (gethash (second name) *setf-definitions*)
+	 (when (gethash (second name) *setf-expanders*)
+	   (expander-setf-function (second name)))
+	 (ERROR 'UNDEFINED-FUNCTION (kw NAME) name)))
     (t
      (not-function-name-error name))))
+
+;;; #'(SETF FOO) also works for accessors with a setf expander.
+(defun expander-setf-function (accessor)
+  (apply-partially
+   (lambda (accessor value &rest args)
+     (EVAL `(SETF (,accessor ,@(mapcar (lambda (arg) `(QUOTE ,arg)) args))
+		  (QUOTE ,value))))
+   accessor))
 
 (defsetf FDEFINITION (name) (fn)
   `(cond
@@ -100,11 +118,12 @@
 (defun FBOUNDP (name)
   (cond
     ((symbolp name)
-     (if (SPECIAL-OPERATOR-P name)
+     (if (or (fboundp name) (SPECIAL-OPERATOR-P name)
+	     (gethash name *macro-functions*))
 	 'T
-	 (fboundp name)))
+	 nil))
     ((setf-name-p name)
-     (not (null (gethash (second name) *setf-definitions*))))
+     (if (gethash (second name) *setf-definitions*) 'T nil))
     (t
      (not-function-name-error name))))
     
@@ -130,10 +149,10 @@
      (eval-lambda-expr (interp-fn-lambda-exp fn)
 		       args
 		       (interp-fn-env fn)))
-    ((functionp fn)
+    ((host-lambda-p fn)
      (apply fn args))
     (t
-     (APPLY (FDEFINITION fn) args))))
+     (APPLY (designated-function fn) args))))
 
 ;;; Special operator: FUNCTION
 
@@ -146,15 +165,22 @@
     ((FUNCTIONP fn)			(cl:values nil T nil))
     (t					(type-error fn 'FUNCTION))))
 
+(defun host-lambda-p (object)
+  (and (consp object) (functionp object)))
+
 (defun FUNCTIONP (object)
-  (or (byte-code-function-p object)
-      (subrp object)
-      (INTERPRETED-FUNCTION-P object)
-      (functionp object)))
+  (if (or (byte-code-function-p object)
+	  (subrp object)
+	  (INTERPRETED-FUNCTION-P object)
+	  (host-lambda-p object))
+      'T
+      nil))
 
 (defun COMPILED-FUNCTION-P (object)
-  (or (byte-code-function-p object)
-      (subrp object)))
+  (if (or (byte-code-function-p object)
+	  (subrp object))
+      'T
+      nil))
 
 (defvar *constants* '(nil T PI))
 
@@ -164,6 +190,10 @@
        ,@(when documentation `(,documentation)))
      (pushnew ',name *constants*)
      ',name))
+
+(defun document-variable (name documentation)
+  (when documentation
+    `((set-documentation (QUOTE ,name) (QUOTE VARIABLE) ,documentation))))
 
 (cl:defmacro DEFCONSTANT (name initial-value &optional documentation)
   (with-gensyms (value)
@@ -176,6 +206,7 @@
 	 ;; Using Emacs Lisp set lets of sneak by the access check
 	 ;; that Common Lisp SETQ does for constants.
 	 (set (QUOTE ,name) ,value))
+       ,@(document-variable name documentation)
        (QUOTE ,name))))
 
 (DEFCONSTANT CALL-ARGUMENTS-LIMIT 50)
@@ -201,6 +232,7 @@
        ,@(when valuep
 	   `((UNLESS (BOUNDP (QUOTE ,name))
 	       (SETQ ,name ,initial-value))))
+       ,@(document-variable name documentation)
        (QUOTE ,name))))
 
 (cl:defmacro DEFPARAMETER (name initial-value &optional documentation)
@@ -209,77 +241,107 @@
        (DECLAIM (SPECIAL ,name)))
      (EVAL-WHEN (,(kw LOAD-TOPLEVEL) ,(kw EXECUTE))
        (SETQ ,name ,initial-value)
+       ,@(document-variable name documentation)
        (QUOTE ,name))))
 
 (defun lambda-list-keyword-p (x)
   (member x LAMBDA-LIST-KEYWORDS))
 
-(defun dotted-memq (item list)
-  (let ((result nil))
-    (while (consp list)
-      (if (eq (car list) item)
-	  (setq result list list nil)
-	  (setq list (cdr list))))
-    result))
+(defun find-keyword-argument (key args)
+  "The tail of the property list ARGS that starts with KEY."
+  (while (and args (not (eq (car args) key)))
+    (setq args (cddr args)))
+  args)
 
-(defun destructure (lambda-list list)
-  (let ((result nil)
-	(current nil)
-	(seen-&rest nil)
-	(seen-&key nil))
-    (do-lambda-list (((key var) default supp) kind lambda-list)
-      (setq current
-	    (case kind
-	      (&WHOLE		(if (eql (length lambda-list) 2)
-				    `(PROG1 ,list (SETQ ,list nil))
-				    list))
-	      (:required	`(IF ,list
-				     (POP ,list)
-				     (ERROR (QUOTE PROGRAM-ERROR))))
-	      (&OPTIONAL	`(PROGN
-				   ,@(when supp
-				       `((SETQ ,supp (NOT (NULL ,list)))))
-				   (IF ,list (POP ,list) ,default)))
-	      ((&REST &BODY)	(setq seen-&rest t)
-				list)
-	      (&KEY		(setq seen-&key t)
-				(with-gensyms (foo val valp)
-				  `(MULTIPLE-VALUE-BIND (,foo ,val ,valp)
-				       (GET-PROPERTIES ,list (QUOTE (,key)))
-				    ,@(when supp
-				        `((SETQ ,supp (NOT (NULL ,valp)))))
-				    (REMF ,list (QUOTE ,key))
-				    (IF ,valp ,val ,default))))
-	      (&AUX		default)
-	      (t		(ERROR "~S not allowed in destructuring."
-				       kind))))
-      (if (and var (symbolp var))
-	  (push `(SETQ ,var ,current) result)
-	  (let ((sublist (gensym)))
-	    (push `(LET ((,sublist ,current))
-		     ,@(destructure var sublist))
-		  result))))
-    (cond
-      ((dotted-memq '&ALLOW-OTHER-KEYS lambda-list))
-      (seen-&key
-       (push `(WHEN (AND ,list (NOT (GETF ,list ,(kw ALLOW-OTHER-KEYS-P))))
-	        (ERROR (QUOTE PROGRAM-ERROR)))
-	     result))
-      (seen-&rest)
-      (t
-       (push `(WHEN ,list
-	        (ERROR (QUOTE PROGRAM-ERROR)))
-	     result)))
-    (nreverse result)))
+(defun check-keyword-arguments (args keys)
+  "Signal an error unless ARGS is a property list with only KEYS in it.
+KEYS is t if any key is allowed."
+  (let ((allow (or (eq keys t)
+		   (cadr (find-keyword-argument (kw ALLOW-OTHER-KEYS) args)))))
+    (while args
+      (unless (and (consp (cdr-safe args))
+		   (or allow (memq (car args) keys)
+		       (eq (car args) (kw ALLOW-OTHER-KEYS))))
+	(ERROR 'PROGRAM-ERROR))
+      (setq args (cddr args)))))
+
+(defun check-destructuring (ok)
+  (unless ok
+    (ERROR 'PROGRAM-ERROR)))
+
+(defun destructuring-bindings (lambda-list list)
+  "LET* bindings that destructure the value of the variable LIST."
+  (let ((bindings nil)
+	(rest-p nil)
+	(allow (dotted-memq '&ALLOW-OTHER-KEYS lambda-list))
+	(keys-p (dotted-memq '&KEY lambda-list))
+	(checked nil))
+    (cl-labels
+	((bind (var form)
+	   (if (and var (symbolp var))
+	       (push (list var form) bindings)
+	       (let ((sublist (gensym)))
+		 (push (list sublist form) bindings)
+		 (setq bindings (append (reverse (destructuring-bindings
+						  var sublist))
+					bindings)))))
+	 (check (form)
+	   (push (list (gensym) form) bindings))
+	 (check-end ()
+	   (unless checked
+	     (setq checked t)
+	     (cond
+	       (keys-p
+		(check `(check-keyword-arguments
+			 ,list ,(if allow
+				    't
+				    `(QUOTE ,(lambda-list-keys lambda-list))))))
+	       ((not rest-p)
+		(check `(check-destructuring (NULL ,list))))))))
+      (do-lambda-list (((key var) default supp) kind lambda-list)
+	(case kind
+	  (&WHOLE
+	   ;; By itself, it takes any object.
+	   (setq rest-p (null (cddr lambda-list)))
+	   (bind var list))
+	  (:required
+	   (check `(check-destructuring (CONSP ,list)))
+	   (bind var `(CAR ,list))
+	   (push `(,list (CDR ,list)) bindings))
+	  (&OPTIONAL
+	   (bind var `(IF (CONSP ,list) (CAR ,list) ,default))
+	   (when supp
+	     (bind supp `(IF (CONSP ,list) T nil)))
+	   (push `(,list (IF (CONSP ,list) (CDR ,list) ,list)) bindings))
+	  ((&REST &BODY)
+	   (setq rest-p t)
+	   (bind var list))
+	  (&KEY
+	   (check-end)
+	   (let ((tail (gensym)))
+	     (push `(,tail (find-keyword-argument (QUOTE ,key) ,list)) bindings)
+	     (bind var `(IF ,tail (CAR (CDR ,tail)) ,default))
+	     (when supp
+	       (bind supp `(IF ,tail T nil)))))
+	  (&AUX
+	   (check-end)
+	   (bind var default))
+	  (t
+	   (ERROR "~S not allowed in destructuring." kind))))
+      (check-end))
+    (nreverse bindings)))
+
+(defun dotted-memq (item list)
+  (while (and (consp list) (not (eq (car list) item)))
+    (setq list (cdr list)))
+  (when (consp list)
+    list))
 
 (cl:defmacro DESTRUCTURING-BIND (lambda-list form &body forms)
   (with-gensyms (list)
-    (MULTIPLE-VALUE-BIND (body decls) (parse-body forms)
-      `(LET ,(lambda-list-variables lambda-list)
-	 ,@(when decls `((DECLARE ,@decls)))
-	 (LET ((,list ,form))
-	   ,@(destructure lambda-list list))
-	 (PROGN ,@body)))))
+    `(LET* ((,list ,form)
+	    ,@(destructuring-bindings lambda-list list))
+       ,@forms)))
 
 ;;; Special Operators: LET, LET*
 
@@ -359,29 +421,58 @@
 	(t
 	 nil))))
 
+(defun equalp-hash-tables (x y)
+  (and (eq (HASH-TABLE-COUNT x) (HASH-TABLE-COUNT y))
+       (eq (HASH-TABLE-TEST x) (HASH-TABLE-TEST y))
+       (catch 'equalp
+	 (MAPHASH (lambda (key value)
+		    (MULTIPLE-VALUE-BIND (other found) (GETHASH key y)
+		      (unless (and found (EQUALP value other))
+			(throw 'equalp nil))))
+		  x)
+	 T)))
+
 (defun EQUALP (x y)
-  (or (EQUAL x y)
-      (cond
-	((and (CHARACTERP x) (CHARACTERP y))
-	 (CHAR-EQUAL x y))
-	((and (NUMBERP x) (NUMBERP y))
-	 (cl:= x y))
-	((and (consp x) (consp y))
-	 (and (EQUAL (car x) (car y))
-	      (EQUAL (cdr x) (cdr y))))
-	((and (VECTORP x) (VECTORP y))
-	 (and (eq (LENGTH x) (LENGTH y))
-	      (EVERY #'EQUALP x y)))
-	((and (ARRAYP x) (ARRAYP y))
-	 (and (equal (ARRAY-DIMENSIONS x) (ARRAY-DIMENSIONS y))
-	      (catch 'result
-		(dotimes (i (ARRAY-TOTAL-SIZE x) 'T)
-		  (unless (EQUALP (ROW-MAJOR-AREF x i)
-				  (ROW-MAJOR-AREF y i))
-		    (throw 'result nil))))))
-	;; TODO: structures and hash tables
-	(t
-	 nil))))
+  (cond
+    ((EQL x y)
+     T)
+    ((and (CHARACTERP x) (CHARACTERP y))
+     (CHAR-EQUAL x y))
+    ((and (NUMBERP x) (NUMBERP y))
+     (if (cl:= x y) T nil))
+    ((consp x)
+     (and (consp y)
+	  (EQUALP (car x) (car y))
+	  (EQUALP (cdr x) (cdr y))))
+    ((or (clos-instance-p x) (clos-instance-p y))
+     nil)
+    ((and (VECTORP x) (VECTORP y))
+     (let ((length (LENGTH x))
+	   (i 0))
+       (when (eq length (LENGTH y))
+	 (while (and (< i length)
+		     (EQUALP (AREF x i) (AREF y i)))
+	   (incf i))
+	 (if (eq i length) T nil))))
+    ((and (ARRAYP x) (ARRAYP y))
+     (and (equal (ARRAY-DIMENSIONS x) (ARRAY-DIMENSIONS y))
+	  (let ((size (ARRAY-TOTAL-SIZE x))
+		(i 0))
+	    (while (and (< i size)
+			(EQUALP (ROW-MAJOR-AREF x i) (ROW-MAJOR-AREF y i)))
+	      (incf i))
+	    (if (eq i size) T nil))))
+    ((and (HASH-TABLE-P x) (HASH-TABLE-P y))
+     (equalp-hash-tables x y))
+    ((and (structurep x) (structurep y))
+     (and (eq (aref x 0) (aref y 0))
+	  (let ((i 1))
+	    (while (and (< i (length x))
+			(EQUALP (aref x i) (aref y i)))
+	      (incf i))
+	    (if (eq i (length x)) T nil))))
+    (t
+     (EQUAL x y))))
 
 (cl:defun IDENTITY (object)
   object)
@@ -508,20 +599,19 @@
 					       clauses)))))))))
 
 (cl:defmacro TYPECASE (form &rest clauses)
-  (let ((val (gensym))
-	(seen-otherwise nil))
+  (let ((val (gensym)))
     `(LET ((,val ,form))
        (COND
-	 ,@(mapcar (destructuring-lambda ((key &rest forms))
-		     (when seen-otherwise
-		       (ERROR (QUOTE PROGRAM-ERROR)))
-		     (setq seen-otherwise
-			   (memq key '(T OTHERWISE)))
-		     `(,(if seen-otherwise
-			    T
-			    `(TYPEP ,val (QUOTE ,key)))
-		       (PROGN ,@forms)))
-		   clauses)))))
+	 ,@(cl-maplist
+	    (lambda (tail)
+	      (cl-destructuring-bind (key &rest forms) (car tail)
+		(when (and (eq key 'OTHERWISE) (cdr tail))
+		  (ERROR 'PROGRAM-ERROR))
+		`(,(if (memq key '(T OTHERWISE))
+		       T
+		       `(TYPEP ,val (QUOTE ,key)))
+		  (PROGN ,@forms))))
+	    clauses)))))
 
 (cl:defmacro CTYPECASE (place &rest clauses)
   (with-gensyms (block loop)
@@ -585,11 +675,9 @@
 			  (rest vars))))))
 
 (cl:defmacro MULTIPLE-VALUE-SETQ (vars form)
-  (let ((vals (gensym))
-	(n -1))
-    `(LET ((,vals (MULTIPLE-VALUE-LIST ,form)))
-       (SETQ ,@(mappend (lambda (var) `(,var (NTH ,(incf n) ,vals))) vars))
-       (FIRST ,vals))))
+  (if (null vars)
+      `(VALUES ,form)
+      `(VALUES (SETF (VALUES ,@vars) ,form))))
 
 (defun VALUES (&rest vals)
   (VALUES-LIST vals))
@@ -640,17 +728,25 @@
 ;;; Special Operator: PROGN
 
 (cl:defmacro DEFINE-MODIFY-MACRO (name lambda-list fn &optional documentation)
-  (with-gensyms (place env temps values variables setter getter)
-    `(DEFMACRO ,name (,place ,@lambda-list &ENVIRONMENT ,env)
-       ,documentation
-       (MULTIPLE-VALUE-BIND (,temps ,values ,variables ,setter ,getter)
-	   (GET-SETF-EXPANSION ,place ,env)
-	 (BACKQUOTE
-	   (LET* ((COMMA-AT (MAPCAR (FUNCTION LIST) ,temps ,values))
-		  ((COMMA (FIRST ,variables))
-		   ;; TODO: only params from lambda-list
-		   (,fn (COMMA ,getter) ,@lambda-list)))
-	     (COMMA ,setter)))))))
+  (with-gensyms (place env)
+    (let ((args nil)
+	  (rest nil))
+      (do-lambda-list ((var) kind lambda-list)
+	(case kind
+	  ((:required &OPTIONAL)	(push var args))
+	  (&REST			(setq rest var))
+	  (t				(ERROR 'PROGRAM-ERROR))))
+      `(DEFMACRO ,name (,place ,@lambda-list &ENVIRONMENT ,env)
+	 ,@(when documentation `(,documentation))
+	 (expand-modify-macro ,place (QUOTE ,fn)
+			      (LIST* ,@(nreverse args) ,rest) ,env)))))
+
+(defun expand-modify-macro (place function args env)
+  (MULTIPLE-VALUE-BIND (temps values variables setter getter)
+      (GET-SETF-EXPANSION place env)
+    `(LET* (,@(MAPCAR #'list temps values)
+	    (,(first variables) (,function ,getter ,@args)))
+       ,setter)))
 
 (defmacro* DEFSETF (access-fn &rest args)
   (case (length args)
@@ -686,7 +782,7 @@
     (0	(ERROR "Syntax error"))
     (1	(cl-short-form-defsetf access-fn (first args)))
     (2	(cond
-	  ((STRINGP (second args))
+	  ((stringp (second args))
 	   (cl-short-form-defsetf access-fn (first args) (second args)))
 	  ((listp (second args))
 	   (apply #'cl-long-form-defsetf access-fn args))
@@ -706,20 +802,42 @@
 		(BACKQUOTE (,access-fn (COMMA-AT ,temps))))))))
 
 (defun* cl-long-form-defsetf (access-fn lambda-list variables &body body)
-  (let ((args (remove-if (lambda (x) (memq x LAMBDA-LIST-KEYWORDS))
-			 lambda-list)))
-    (with-gensyms (var temps)
-      `(DEFINE-SETF-EXPANDER ,access-fn ,lambda-list
-	(LET* ((,var (GENSYM))
-	       (,temps (map-to-gensyms (QUOTE ,args)))
-	       (,(first variables) ,var))
-	  (VALUES ,temps
-		  (LIST ,@args)
-		  (LIST ,var)
-		  (APPLY (LAMBDA ,lambda-list ,@body) ,temps)
-		  (BACKQUOTE (,access-fn (COMMA-AT ,temps)))))))))
+  (let* ((env (memq '&ENVIRONMENT lambda-list))
+	 (evar (if env (second env) (gensym)))
+	 (lambda-list (if env
+			  (append (cl-ldiff lambda-list env) (cddr env))
+			  lambda-list)))
+    (MULTIPLE-VALUE-BIND (body decls doc) (parse-body body t)
+      (with-gensyms (args stores)
+	`(DEFINE-SETF-EXPANDER ,access-fn (&REST ,args &ENVIRONMENT ,evar)
+	   ,@(when doc `(,doc))
+	   (expand-long-defsetf
+	    (QUOTE ,access-fn) ,args ,(length variables)
+	    (LAMBDA (,stores ,args)
+	      (DESTRUCTURING-BIND ,variables ,stores
+		(APPLY (LAMBDA ,lambda-list
+			 (DECLARE ,@decls)
+			 (BLOCK ,access-fn ,@body))
+		       ,args)))))))))
 
-(defvar *setf-expanders* (make-hash-table))
+(defun expand-long-defsetf (access-fn args count function)
+  "The setf expansion of ACCESS-FN applied to ARGS.  FUNCTION makes the
+storing form from COUNT store variables and the arguments."
+  (let* ((stores (cl-loop repeat count collect (gensym)))
+	 (values nil)
+	 (temps nil)
+	 ;; Keywords have to be recognizable.
+	 (args (mapcar (lambda (arg)
+			 (if (KEYWORDP arg)
+			     arg
+			     (push arg values)
+			     (car (push (gensym) temps))))
+		       args)))
+    (cl:values (nreverse temps)
+	       (nreverse values)
+	       stores
+	       (FUNCALL function stores args)
+	       (cons access-fn args))))
 
 (defmacro* DEFINE-SETF-EXPANDER (access-fn lambda-list &body body)
   `(eval-when (:compile-toplevel :load-toplevel :execute)
@@ -734,25 +852,42 @@
 	       *setf-expanders*)
       (QUOTE ,access-fn)))
 
-(DEFINE-SETF-EXPANDER VALUES (&rest forms)
+(DEFINE-SETF-EXPANDER VALUES (&rest places &environment env)
   (let ((temporaries nil)
 	(values nil)
 	(vars nil)
 	(setters nil)
 	(getters nil))
-    (dolist (form forms)
+    (dolist (place places)
       (MULTIPLE-VALUE-BIND (temps vals variables setter getter)
-	  (GET-SETF-EXPANSION form nil) ;TODO: env
+	  (GET-SETF-EXPANSION place env)
 	(setq temporaries (append temporaries temps))
 	(setq values (append values vals))
-	(push (first variables) vars)
-	(push setter setters)
+	(push (if variables (first variables) (gensym)) vars)
+	;; A place gets one value.  Its other store variables are set to nil.
+	(push (if (rest variables)
+		  `(LET ,(rest variables) ,setter)
+		  setter)
+	      setters)
 	(push getter getters)))
+    (setq vars (nreverse vars))
     (cl:values temporaries
 	       values
-	       (nreverse vars)
-	       `(PROGN ,@(nreverse setters))
+	       vars
+	       `(PROGN ,@(nreverse setters) (VALUES ,@vars))
 	       `(VALUES ,@(nreverse getters)))))
+
+(DEFINE-SETF-EXPANDER APPLY (function &rest args &environment env)
+  (unless (and (memq (car-safe function) '(FUNCTION QUOTE))
+	       (symbolp (second function)))
+    (ERROR 'PROGRAM-ERROR))
+  (let ((temps (map-to-gensyms args))
+	(var (gensym)))
+    (cl:values temps
+	       args
+	       (list var)
+	       `(APPLY (FUNCTION (SETF ,(second function))) ,var ,@temps)
+	       `(APPLY ,function ,@temps))))
 
 (DEFSETF FDEFINITION (name) (fn)
   `(COND
@@ -771,15 +906,15 @@
 (DEFSETF COMPILER-MACRO-FUNCTION (name &optional env) (fn)
   `(puthash ,name ,fn *compiler-macro-functions*))
 
-(DEFINE-SETF-EXPANDER THE (type form)
+(DEFINE-SETF-EXPANDER THE (type form &environment env)
   (MULTIPLE-VALUE-BIND (temps values variables setter getter)
-      (GET-SETF-EXPANSION form nil) ;TODO: env
+      (GET-SETF-EXPANSION form env)
     (with-gensyms (val)
       (cl:values temps
 		 values
 		 (list val)
 		 `(LET ((,(first variables) (THE ,type ,val))) ,setter)
-		 getter))))
+		 `(THE ,type ,getter)))))
 
 (defun GET-SETF-EXPANSION (place &optional env)
   (cond
@@ -815,6 +950,11 @@
        ,@(when more
 	   `((SETF ,@more))))))
 
+(defun standard-accessor-p (name)
+  (and name
+       (symbolp name)
+       (eq (SYMBOL-PACKAGE name) *emacs-cl-package*)))
+
 (cl:defmacro SETF (&rest forms &environment env)
   (when (oddp (length forms))
     (ERROR 'PROGRAM-ERROR))
@@ -824,12 +964,15 @@
 	  (more (cddr forms)))
       (MULTIPLE-VALUE-BIND (temps values variables setter getter)
 	  (GET-SETF-EXPANSION place env)
-	`(LET* ,(MAPCAR #'list temps values)
-	   (MULTIPLE-VALUE-BIND ,variables ,value
-	     ,setter
-	     ,(if more
-		  `(SETF ,@more)
-		  `(VALUES ,@variables))))))))
+	(let ((form `(LET* ,(MAPCAR #'list temps values)
+		       (MULTIPLE-VALUE-BIND ,variables ,value
+			 ,setter
+			 ;; Not all of the standard setters return the new value.
+			 ,@(when (standard-accessor-p (car-safe place))
+			     `((VALUES ,@variables)))))))
+	  (if more
+	      `(PROGN ,form (SETF ,@more))
+	      form))))))
 
 (cl:defmacro PSETF (&rest forms &environment env)
   (when (oddp (length forms))

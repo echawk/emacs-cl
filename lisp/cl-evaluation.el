@@ -152,6 +152,8 @@
   (unless (and (consp declaration)
 	       (valid-declaration-identifier-p (car declaration)))
     (type-error declaration `(CONS (MEMBER ,@*declarations*) LIST)))
+  (unless (proper-list-p (cdr declaration))
+    (type-error (cdr declaration) 'LIST))
   (case (first declaration)
     (SPECIAL
      (dolist (var (rest declaration))

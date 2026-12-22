@@ -56,9 +56,13 @@
 
 (defun lexical-or-global-function (name env)
   (multiple-value-bind (type localp decl) (function-information name env)
-    (if (eq type :function)
-	(if localp (lexical-function name env) (FDEFINITION name))
-	(ERROR 'UNDEFINED-FUNCTION (kw NAME) name))))
+    (cond
+      ((not (memq type '(:function nil)))
+       (ERROR 'UNDEFINED-FUNCTION (kw NAME) name))
+      (localp
+       (lexical-function name env))
+      (t
+       (FDEFINITION name)))))
 
 (define-special-operator FUNCTION (form) env
   (cl:values
@@ -199,7 +203,7 @@
 	      (compiler-macro-body lambda-list decls body fvar form)
 	      (macro-body lambda-list decls body fvar form)))
 	(setq body `(,@(when doc (list doc))
-		     (BLOCK ,name ,@body)))
+		     (BLOCK ,(function-block-name name) ,@body)))
 	(let ((fn `(LAMBDA (,fvar ,evar) ,@body)))
 	  (when env
 	    (setq fn (enclose fn env name)))
@@ -293,6 +297,11 @@
 	      (:constant	(ERROR "Setting constant ~S" var)))))))
 
 (defun env-with-symbol-macros (env macros decls)
+  (dolist (macro macros)
+    (let ((name (first macro)))
+      (when (or (CONSTANTP name) (memq name *specials*)
+		(binding-declarations (list name) decls))
+	(ERROR 'PROGRAM-ERROR))))
   (let ((new-env (augment-environment env :symbol-macro (mapcar #'first macros)
 					  :declare decls)))
     (dolist (macro macros new-env)

@@ -7,8 +7,7 @@
   (mapcar (lambda (x) (gensym)) list))
 
 (defmacro* with-gensyms (syms &body body)
-  ;;`(let ,(mapcar #'list syms '#1=((gensym) . #1#))
-  `(let ,(mapcar (lambda (sym) `(,sym ',(gensym))) syms)
+  `(let ,(mapcar (lambda (sym) `(,sym (gensym))) syms)
      ,@body))
 
 (defun cl:string (x)

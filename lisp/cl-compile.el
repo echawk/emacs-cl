@@ -203,7 +203,7 @@ literals, a list of the literals in reverse, and their number.")
   (let* ((*PACKAGE* *PACKAGE*)
 	 (*READTABLE* *READTABLE*)
 	 (*COMPILE-FILE-PATHNAME* (MERGE-PATHNAMES input-file))
-	 (*COMPILE-FILE-TRUENAME* (TRUENAME *COMPILE-FILE-PATHNAME*))
+	 (*COMPILE-FILE-TRUENAME* (existing-file *COMPILE-FILE-PATHNAME*))
 	 (output (apply #'COMPILE-FILE-PATHNAME input-file keys))
 	 (*compile-warnings* nil)
 	 (*compile-failure* nil)
@@ -220,7 +220,7 @@ literals, a list of the literals in reverse, and their number.")
           (let ((coding-system-for-read 'no-conversion)
                 (coding-system-for-write 'no-conversion)
                 (print-escape-multibyte t))
-            (WITH-OPEN-FILE (in *COMPILE-FILE-PATHNAME*)
+            (WITH-OPEN-FILE (in *COMPILE-FILE-TRUENAME*)
               (when VERBOSE
                 (FORMAT T "~&;Compiling ~A~%"
                         (NAMESTRING *COMPILE-FILE-PATHNAME*)))
@@ -732,24 +732,6 @@ for VAR, or nil if the binding is dynamic."
 
 ;;; Functions
 
-(defun find-keyword-argument (key args)
-  "The tail of the property list ARGS that starts with KEY."
-  (while (and args (not (eq (car args) key)))
-    (setq args (cddr args)))
-  args)
-
-(defun check-keyword-arguments (args keys)
-  "Signal an error unless ARGS is a property list with only KEYS in it.
-KEYS is t if any key is allowed."
-  (let ((allow (or (eq keys t)
-		   (cadr (find-keyword-argument (kw ALLOW-OTHER-KEYS) args)))))
-    (while args
-      (unless (and (consp (cdr args))
-		   (or allow (memq (car args) keys)
-		       (eq (car args) (kw ALLOW-OTHER-KEYS))))
-	(ERROR 'PROGRAM-ERROR))
-      (setq args (cddr args)))))
-
 (defun compile-lambda (lambda-list forms env)
   "Compile a lambda expression to a host lambda expression."
   (let ((*function-id* (list nil))
@@ -944,12 +926,10 @@ whole form, if compiler macros should see it."
      fn)
     ((INTERPRETED-FUNCTION-P fn)
      (el-function fn))
-    ((functionp fn)
-     (if (symbolp fn) (callable-function (FDEFINITION fn)) fn))
-    ((or (symbolp fn) (consp fn))
-     (callable-function (FDEFINITION fn)))
+    ((host-lambda-p fn)
+     fn)
     (t
-     (type-error fn '(OR FUNCTION SYMBOL)))))
+     (callable-function (designated-function fn)))))
 
 (defun compile-callable (fn env)
   "Code for a function that the host can call."
@@ -1270,9 +1250,10 @@ taken from another function needs a new tag for each activation."
      (tagbody-jump (car (last form)) env))))
 
 (defun expand-statement (form env)
-  (if (and (symbolp (car form))
-	   (gethash (car form) *form-compilers*)
-	   (not (eq (car form) 'COND)))
+  (if (or (atom form)
+	  (and (symbolp (car form))
+	       (gethash (car form) *form-compilers*)
+	       (not (eq (car form) 'COND))))
       form
     (cl:values (MACROEXPAND form env))))
 
@@ -1291,8 +1272,8 @@ taken from another function needs a new tag for each activation."
 	   (setq forms (append (cdr form) forms)))
 	  ((and (eq operator 'IF) (<= 3 (length form) 4))
 	   (cl-destructuring-bind (test then &optional else) (cdr form)
-	     (let* ((then (if (consp then) (expand-statement then env) then))
-		    (else (if (consp else) (expand-statement else env) else))
+	     (let* ((then (expand-statement then env))
+		    (else (expand-statement else env))
 		    (then-jump (tagbody-jump then env))
 		    (else-jump (tagbody-jump else env)))
 	       (cond
