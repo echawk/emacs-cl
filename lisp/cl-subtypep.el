@@ -305,22 +305,32 @@ ONLY-POINT-P tells if there is no number of the right kind at a point."
 	  list2 (cdr list2)))
   (and (null list1) (null list2)))
 
+(defun common-dimensions (list1 list2)
+  "The dimensions that match both of two lists, or `none'."
+  (let ((result nil))
+    (while list1
+      (let ((x (pop list1))
+	    (y (pop list2)))
+	(cond
+	  ((eq y star)			(push x result))
+	  ((or (eq x star) (eql x y))	(push y result))
+	  (t				(setq result 'none
+					      list1 nil)))))
+    (if (eq result 'none) result (nreverse result))))
+
 (defun array-points (dimensions)
   (let ((all (list t)))
-    ;; For each rank, combine the mentioned dimensions of each axis.
+    ;; Arrays of the same rank differ in which of the lists they match.  A
+    ;; point has the fewest dimensions necessary for the lists it matches.
     (dolist (rank (delete-dups (mapcar #'length (remq t dimensions))))
-      (let ((lists (list nil)))
-	(dotimes (axis rank)
-	  (let ((sizes (list 'other)))
-	    (dolist (list dimensions)
-	      (when (and (listp list) (= (length list) rank)
-			 (not (eq (nth axis list) star)))
-		(cl-pushnew (nth axis list) sizes)))
-	    (setq lists (cl-mapcan (lambda (list)
-				     (mapcar (lambda (size) (cons size list))
-					     sizes))
-				   lists))))
-	(setq all (append (mapcar #'reverse lists) all))))
+      (let ((points (list (make-list rank star))))
+	(dolist (list dimensions)
+	  (when (and (listp list) (= (length list) rank))
+	    (dolist (point points)
+	      (let ((common (common-dimensions point list)))
+		(unless (or (eq common 'none) (member common points))
+		  (push common points))))))
+	(setq all (append points all))))
     (let ((points nil))
       (dolist (list all)
 	(dolist (element-type '(nil BIT CHARACTER T))

@@ -1324,12 +1324,13 @@
             ((cons (or integer symbol)) (or (cons integer) (cons symbol)))
             ((cons (eql 0) cons) (cons integer symbol))
             ((array t (3 4)) (array * (* 4)))
+            ((array t (1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1)) (array t 20))
             (vector (or simple-array (array * (2))))
             (integer (satisfies evenp))
             ((and (satisfies evenp) integer) integer)))
   ((nil #t) (#t #t) (#t #t) (nil #t) (#t #t) (#t #t) (#t #t) (#t #t) (#t #t)
-   (nil #t) (#t #t) (nil #t) (#t #t) (nil #t) (#t #t) (nil #t) (nil nil)
-   (#t #t)))
+   (nil #t) (#t #t) (nil #t) (#t #t) (nil #t) (#t #t) (#t #t) (nil #t)
+   (nil nil) (#t #t)))
 
 (deftest "type-of gives recognizable types"
   (mapcar (lambda (object)
