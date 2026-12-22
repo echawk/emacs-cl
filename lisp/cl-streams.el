@@ -839,11 +839,8 @@ or nil if they're characters."
   (unless (memq DIRECTION (list (kw INPUT) (kw OUTPUT) (kw IO) (kw PROBE)))
     (type-error DIRECTION
 		`(MEMBER ,(kw INPUT) ,(kw OUTPUT) ,(kw IO) ,(kw PROBE))))
-  (when (WILD-PATHNAME-P filespec)
-    (file-error filespec))
   (let* ((pathname (MERGE-PATHNAMES filespec))
-	 (file (expand-file-name
-		(el-string (NAMESTRING (physical-pathname pathname)))))
+	 (file (expand-file-name (physical-filename pathname)))
 	 (existsp (file-exists-p file))
 	 (binary (octet-type ELEMENT-TYPE))
 	 (signedp (first binary))

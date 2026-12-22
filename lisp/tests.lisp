@@ -2448,6 +2448,67 @@ DONE" #t nil :closed))
           (eq (find-symbol "CONS" package) 'cons)))
   (nil :internal 2 #t))
 
+(deftest "pathname merging, matching and namestrings"
+  (let ((d (make-pathname :directory '(:absolute "a" "b") :name "n" :type "t")))
+    (list (mapcar #'namestring
+                  (list (merge-pathnames "x/y" d) (merge-pathnames "c/" "d/e")
+                        (merge-pathnames
+                         (make-pathname :directory '(:relative :back "z")) d)
+                        "foo." ".emacs" "a.b.c"
+                        (translate-pathname "/a/b/c.d" "/a/**/*.*" "/z/**/*.e")
+                        (make-pathname :name "FOO" :type "Lisp" :case :common)))
+          (file-namestring "x/a.b") (directory-namestring "a.b")
+          (enough-namestring "/a/b/c.d" d) (enough-namestring "/a/b/x/c.d" d)
+          (enough-namestring "/a/c/c.d" d)
+          (pathname-match-p "/a/b/c.d" "/a/**/*.d")
+          (pathname-match-p "/a/b/c.d" "/x/*/*.d")
+          (wild-pathname-p "a/*/b") (wild-pathname-p "a/*/b" :name)
+          (pathname-name "foo" :case :common)
+          (multiple-value-list (parse-namestring "xxfoo.bar" nil d :start 2))
+          (handler-case (pathname (make-string-input-stream ""))
+            (type-error () :type-error))))
+  (("/a/b/x/y.t" "d/c/e" "/a/z/n.t" "foo." ".emacs" "a.b.c" "/z/b/c.e"
+    "foo.Lisp")
+   "a.b" "" "c.d" "x/c.d" "/a/c/c.d" t nil t nil "FOO" (#p"foo.bar" 9)
+   :type-error))
+
+(deftest "files through logical and wild pathnames"
+  (let ((root (namestring (truename "."))))
+    (setf (logical-pathname-translations "filetest")
+          `(("**;*.*.*" ,(concatenate 'string root "temporary-dir/**/*.*"))))
+    (flet ((names (list)
+             (sort (mapcar (lambda (p) (subseq (namestring p) (length root)))
+                           list)
+                   #'string<))
+           (file-error-p (function)
+             (handler-case (progn (funcall function) nil)
+               (file-error () t))))
+      (unwind-protect
+           (list (nth-value 1 (ensure-directories-exist "filetest:a;b;x.txt"))
+                 (nth-value 1 (ensure-directories-exist "filetest:a;b;x.txt"))
+                 (with-open-file (s "filetest:a;b;x.txt" :direction :output)
+                   (list (namestring (pathname s))
+                         (names (list (truename s)))))
+                 (names (directory "filetest:**;*.*"))
+                 (names (directory "temporary-dir/*/*/*.txt"))
+                 (names (mapcar #'second
+                                (list (multiple-value-list
+                                       (rename-file "filetest:a;b;x.txt"
+                                                    "filetest:a;b;y.txt")))))
+                 (names (list (probe-file "temporary-dir/a")))
+                 (probe-file "filetest:a;b;x.txt")
+                 (delete-file "filetest:a;b;y.txt")
+                 (file-error-p (lambda () (truename "filetest:a;b;y.txt")))
+                 (file-error-p (lambda () (probe-file "*.txt")))
+                 (file-error-p (lambda () (open "*.txt")))
+                 (file-error-p (lambda () (directory "/../x"))))
+        (el:|delete-directory| (concatenate 'string root "temporary-dir")
+                               el:t))))
+  (#t nil ("FILETEST:A;B;X.TXT.NEWEST" ("temporary-dir/a/b/x.txt"))
+   ("temporary-dir/a/" "temporary-dir/a/b/" "temporary-dir/a/b/x.txt")
+   ("temporary-dir/a/b/x.txt") ("temporary-dir/a/b/x.txt") ("temporary-dir/a/")
+   nil #t #t #t #t #t))
+
 (deftest "logical pathnames parse, print, merge and translate"
   (progn
     (setf (logical-pathname-translations "emcltest")
