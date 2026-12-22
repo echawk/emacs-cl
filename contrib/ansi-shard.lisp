@@ -103,6 +103,10 @@
            (ansi-event "~A ~A" (if (eq result test) "P" "F") (symbol-name test))))))))
 
 (ansi-load-chapter (el:getenv "ANSI_CHAPTER") (ansi-words (el:getenv "ANSI_FILES")))
-(let ((*package* (find-package :cl-test)))
+;; The suite's own drivers also run the tests in the sandbox, outside LOAD.
+(let ((*package* (find-package :cl-test))
+      (*default-pathname-defaults* (truename #p"sandbox/"))
+      (*load-pathname* nil)
+      (*load-truename* nil))
   (ansi-run (values (parse-integer (or (el:getenv "ANSI_SKIP") "0")))))
 (ansi-event "D")
