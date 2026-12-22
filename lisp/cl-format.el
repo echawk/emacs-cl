@@ -79,9 +79,15 @@
 				     '(32 9 10 12 13)))
 		     (incf format-position))))
 		((eq char ?{)
-		 (let ((body (parse-format-items '(?}))))
+		 ;; Only ~{~} takes its body from the arguments, not a body
+		 ;; without output.
+		 (let* ((emptyp (eq (string-match "~:?}" format-text
+						  format-position)
+				    format-position))
+			(body (parse-format-items '(?}))))
 		   (push (append directive
-				 (list (car body) (cl-fourth body)))
+				 (list (or (car body) (if emptyp nil '("")))
+				       (cl-fourth body)))
 			 items)))
 		((eq char ?\[)
 		 (push (append directive (parse-format-clauses directive))
@@ -311,6 +317,9 @@
 		 (type-error args 'LIST))
 	       (format-to-stream stream control args)))))
       (?^
+       ;; A parameter ~V that is nil counts as omitted.
+       (setq parameters (remq nil parameters)
+	     n (car parameters))
        (when (cond
 	       ((null parameters)
 		(null (if colonp format-outer-arguments format-arguments)))

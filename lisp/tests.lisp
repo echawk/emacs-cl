@@ -1396,6 +1396,12 @@
   ("   42|1,234,567|00007|  A|***3" "1, 2|35|6,7" "cf31 item" "1 2 3
 " "a~bcX X Z"))
 
+(deftest "FORMAT iteration with an empty body and omitted parameters"
+  (list (format nil (concatenate 'string "~{~" (string #\Newline) "~}") nil)
+        (format nil "~{~}" "~A;" '(1 2))
+        (format nil "~:{~v^~A~}" '((nil) (nil 1) (1 2) (0 3) (4 5))))
+  ("" "1;2;" "125"))
+
 (deftest "FORMAT directives interpreted by Invistra"
   (list (format nil "~5,2F|~E|~$" 3.14159 314.0 2.5)
         (format nil "~R ~:R ~@R" 1234 21 1999)
