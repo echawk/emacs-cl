@@ -378,9 +378,9 @@
 	  (when (subseq-p seq1 START1 END1 seq2 i END2 TEST KEY)
 	    (throw 'SEARCH i)))
 	(do ((i START2 (1+ i)))
-	    ((eq i END2))
+	    ((> (+ i (- END1 START1)) END2))
 	  (when (subseq-p seq1 START1 END1 seq2 i END2 TEST KEY)
-	    (throw 'SEARCH (+ i (- END1 START1) -1)))))
+	    (throw 'SEARCH i))))
     nil))
 
 (cl:defun MISMATCH (seq1 seq2 &KEY FROM-END TEST TEST-NOT KEY

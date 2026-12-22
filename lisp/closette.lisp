@@ -1162,6 +1162,13 @@
     (error "Too few arguments to generic function ~S." gf))
   (subseq args 0 number-required))
 
+(defun gf-maximum-arguments (gf)
+  "The number of arguments GF accepts, or NIL if there is no limit."
+  (let ((lambda-list (generic-function-lambda-list gf)))
+    (if (or (member '&rest lambda-list) (member '&key lambda-list))
+        nil
+        (length (remove '&optional lambda-list)))))
+
 (defun gf-required-arglist (gf)
   (let ((plist
           (analyze-lambda-list 
@@ -1384,10 +1391,13 @@
 
 (defun std-compute-discriminating-function (gf)
   (let ((effective-methods (classes-to-emf-table gf))
-        (number-required (length (gf-required-arglist gf))))
+        (number-required (length (gf-required-arglist gf)))
+        (maximum (gf-maximum-arguments gf)))
     (setf (gethash :dispatch-layout effective-methods)
           (cons number-required (eql-dispatch-tables gf number-required)))
     #'(lambda (&rest args)
+        (when (and maximum (nthcdr maximum args))
+          (error 'program-error))
         (let* ((layout (gethash :dispatch-layout effective-methods))
                (eql-tables (cdr layout))
                (required (required-portion gf args (car layout)))

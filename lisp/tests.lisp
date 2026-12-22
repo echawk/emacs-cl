@@ -1459,6 +1459,19 @@
                  'function)))
   (16 10 #t))
 
+(deftest "SEARCH returns where the match starts"
+  (list (search "bc" "abcbc") (search "abc" "abc") (search "" "") (search "x" "abc")
+        (search "bc" "abcbc" :from-end t) (search "c" "abcbc" :start2 3))
+  (1 0 0 nil 3 4))
+
+(deftest "a generic function rejects arguments its lambda list has no place for"
+  (progn
+    (defgeneric two-arguments (x &optional y))
+    (defmethod two-arguments (x &optional y) (list x y))
+    (list (two-arguments 1) (two-arguments 1 2)
+          (handler-case (two-arguments 1 2 3) (program-error () :error))))
+  ((1 nil) (1 2) :error))
+
 (deftest "&AUX parameters are bound in sequence, special ones dynamically"
   (let ((*print-level* 5))
     (funcall (compile nil '(lambda (x &aux (*print-level* (1- *print-level*))
