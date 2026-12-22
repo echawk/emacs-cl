@@ -602,7 +602,7 @@
      (let* ((home (SYMBOL-PACKAGE symbol))
             (nicknames (gethash *PACKAGE* *package-local-nicknames*))
             (nickname (or (rassq home nicknames)
-                          (find-if (lambda (entry) (memq symbol (package-exported (cdr entry))))
+                          (find-if (lambda (entry) (gethash symbol (package-exported (cdr entry))))
                                    nicknames))))
        (print-symbol-name (or (car nickname) (PACKAGE-NAME home)) stream)
        (WRITE-STRING (if (if nickname

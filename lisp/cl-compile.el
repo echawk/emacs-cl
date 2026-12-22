@@ -873,7 +873,7 @@ for VAR, or nil if the binding is dynamic."
   "Do what has to wait until POPULATE-PACKAGES is done."
   (cl-loop for (name . entry) in *arithmetic-compilers*
 	   do (puthash (FIND-SYMBOL name *cl-package*) entry *form-compilers*))
-  (dolist (symbol (package-exported *cl-package*))
+  (dolist (symbol (package-external-symbols *cl-package*))
     (unless (memq symbol *multiple-value-functions*)
       (puthash symbol t *single-value-functions*))))
 

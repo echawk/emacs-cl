@@ -47,9 +47,11 @@
                 (if (eq VERSION not-found) (PATHNAME-VERSION default) VERSION))))
 
 (defun PATHNAMEP (object)
-  (and (vectorp object)
-       (or (eq (aref object 0) 'PATHNAME)
-	   (eq (aref object 0) 'LOGICAL-PATHNAME))))
+  (if (and (vectorp object)
+	   (> (length object) 0)
+	   (memq (aref object 0) '(PATHNAME LOGICAL-PATHNAME)))
+      'T
+      nil))
 
 (defun PATHNAME-HOST (pathname-designator)
   (pathname-host (PATHNAME pathname-designator)))

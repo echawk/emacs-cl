@@ -179,7 +179,7 @@
     ((PACKAGEP object)
      (FORMAT stream "~&~A is a package." object)
      (FORMAT stream "~%Nicknames:~{ ~S~}" (PACKAGE-NICKNAMES object))
-     (let* ((ext (length (package-exported object)))
+     (let* ((ext (hash-table-count (package-exported object)))
 	    (int (- (hash-table-count (package-table object)) ext)))
        (FORMAT stream "~%Internal symbols: ~D" int)
        (FORMAT stream "~%External symbols: ~D" ext))
