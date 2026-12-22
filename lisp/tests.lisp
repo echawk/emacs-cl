@@ -694,6 +694,11 @@
             single-float nil))
   (bit nil bit t t t character bit t character t nil))
 
+(deftest "mapping and concatenating to a bit vector"
+  (list (map 'bit-vector #'identity '(1 0 1)) (map 'bit-vector #'identity nil)
+        (concatenate 'bit-vector #*10 '(1)))
+  (#*101 #* #*101))
+
 (deftest "bit operations"
   (list (bit-and #*0011 #*0101) (bit-andc1 #*0011 #*0101)
         (bit-andc2 #*0011 #*0101) (bit-eqv #*0011 #*0101)

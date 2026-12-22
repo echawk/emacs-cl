@@ -106,6 +106,12 @@
      (REPLACE ,seq1 ,seq2 ,(kw START1) ,start ,(kw END1) ,end)
      ,seq2))
 
+(defun list-to-bit-vector (list)
+  (let ((vector (make-bit-vector (length list) 0))
+	(i -1))
+    (dolist (bit list vector)
+      (setf (bref vector (incf i)) bit))))
+
 (defun* MAP (type fn &rest sequences)
   (let ((len (apply #'min (mapcar #'LENGTH sequences)))
 	(i 0)
@@ -123,7 +129,7 @@
 		   ""
 		   (apply #'string (mapcar #'CHAR-CODE result))))
 	      (BIT-VECTOR
-	       (apply #'make-bit-vector result))
+	       (list-to-bit-vector result))
 	      (VECTOR
 	       (apply #'vector 'SIMPLE-VECTOR result))
 	      (SEQUENCE
@@ -473,7 +479,7 @@
 	   (aset string (incf i) (CHAR-CODE x))))
        string))
     (BIT-VECTOR
-     (let ((vector (vector (reduce #'+ (mapcar #'LENGTH sequences)) 0))
+     (let ((vector (make-bit-vector (reduce #'+ (mapcar #'LENGTH sequences)) 0))
 	   (i -1))
        (dolist (seq sequences)
 	 (dosequence (x seq)
