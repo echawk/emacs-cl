@@ -971,12 +971,16 @@
 ;;; Class precedence lists
 
 (defun std-compute-class-precedence-list (class)
-  (let ((classes-to-order (collect-superclasses* class)))
-    (topological-sort classes-to-order
-                      (remove-duplicates
-                        (mapappend #'local-precedence-ordering
-                                   classes-to-order))
-                      #'std-tie-breaker-rule)))
+  (let ((supers (class-direct-superclasses class)))
+    (if (and supers (null (cdr supers)))
+        ;; The general rule comes to this for single inheritance.
+        (cons class (class-precedence-list (car supers)))
+        (let ((classes-to-order (collect-superclasses* class)))
+          (topological-sort classes-to-order
+                            (remove-duplicates
+                              (mapappend #'local-precedence-ordering
+                                         classes-to-order))
+                            #'std-tie-breaker-rule)))))
 
 ;;; topological-sort implements the standard algorithm for topologically
 ;;; sorting an arbitrary set of elements while honoring the precedence
@@ -1440,7 +1444,7 @@
 
 (defun finalize-generic-function (gf)
   (let ((state (slot-value gf 'dispatch-state)))
-    (setf (dispatch-kinds state) (dispatch-argument-kinds gf)
+    (setf (dispatch-kinds state) 'unknown
           (dispatch-minimum state) (length (gf-required-arglist gf))
           (dispatch-maximum state) (gf-maximum-arguments gf)
           (dispatch-cache state) nil))
@@ -1563,7 +1567,16 @@
   (let ((plist (analyze-lambda-list specialized-lambda-list)))
     (getf plist ':specializers)))
 
+;; A lambda list is analyzed whenever a method is added to its generic function.
+(defvar *analyzed-lambda-lists*
+  (el:|make-hash-table| 'el:|:test| 'el:|eq| 'el:|:weakness| 'el:|key|))
+
 (defun analyze-lambda-list (lambda-list)
+  (or (el:|gethash| lambda-list *analyzed-lambda-lists*)
+      (el:|puthash| lambda-list (compute-lambda-list-analysis lambda-list)
+                    *analyzed-lambda-lists*)))
+
+(defun compute-lambda-list-analysis (lambda-list)
   (labels ((make-keyword (symbol)
               (intern (symbol-name symbol)
                       (find-package 'keyword)))
@@ -1778,7 +1791,8 @@
 (defmacro dispatch-generic-function (state) `(el:|aref| ,state 0))
 (defmacro dispatch-cache (state) `(el:|aref| ,state 1))
 ;; For each required argument, NIL if no method specializes it, a hash table
-;; from objects to EQL specializers, or T.  Trailing NILs are left out.
+;; from objects to EQL specializers, or T.  Trailing NILs are left out.  While
+;; the cache is empty, this may be UNKNOWN; see dispatch-argument-kinds.
 (defmacro dispatch-kinds (state) `(el:|aref| ,state 2))
 (defmacro dispatch-minimum (state) `(el:|aref| ,state 3))
 (defmacro dispatch-maximum (state) `(el:|aref| ,state 4))
@@ -1803,7 +1817,13 @@
           (std-slot-value gf 'dispatch-state) state)
     gf))
 
-(defun dispatch-argument-kinds (gf)
+(defun dispatch-argument-kinds (state)
+  (if (eq (dispatch-kinds state) 'unknown)
+      (setf (dispatch-kinds state)
+            (compute-argument-kinds (dispatch-generic-function state)))
+      (dispatch-kinds state)))
+
+(defun compute-argument-kinds (gf)
   (let ((kinds (make-list (length (gf-required-arglist gf))))
         (the-class-t (find-class 't)))
     (dolist (method (generic-function-methods gf))
@@ -1859,7 +1879,7 @@
                                ((eq kind t) (list (class-of arg)))
                                (t (list (class-of arg)
                                         (values (gethash arg kind))))))
-                       (dispatch-kinds state) args))
+                       (dispatch-argument-kinds state) args))
          (emfun (effective-method-function
                  gf (if (eq (class-of gf) the-class-standard-gf)
                         (std-compute-applicable-methods gf args)
@@ -2161,7 +2181,8 @@
   "Check that NEW-ARGS have the same applicable methods as ARGS."
   (let ((gf (find-generic-function name nil)))
     (when gf
-      (do ((kinds (dispatch-kinds (slot-value gf 'dispatch-state)) (cdr kinds))
+      (do ((kinds (dispatch-argument-kinds (slot-value gf 'dispatch-state))
+                  (cdr kinds))
            (old args (cdr old))
            (new new-args (cdr new)))
           ((or (null kinds) (null new)))
