@@ -1274,7 +1274,8 @@ returns an updated integer."
     (t
      (type-error num 'REAL))))
 
-(fset 'FLOATP (symbol-function 'floatp))
+(defun FLOATP (object)
+  (if (floatp object) 'T nil))
 
 ;; Emacs stores all four Common Lisp float formats as binary64.
 (DEFCONSTANT MOST-POSITIVE-SHORT-FLOAT 1.7976931348623157e+308)

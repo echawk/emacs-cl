@@ -183,7 +183,7 @@ and so on, until it returns true or a sequence ends.  Return FN's value."
   "A simple vector specialized for the upgraded ELEMENT-TYPE."
   (ecase element-type
     ((T)	(vconcat [SIMPLE-VECTOR] list))
-    (CHARACTER	(concat (mapcar #'CHAR-CODE list)))
+    (CHARACTER	(host-string (mapcar #'CHAR-CODE list)))
     (BIT	(let ((vector (make-bit-vector (length list) 0))
 		      (i -1))
 		  (dolist (bit list vector)

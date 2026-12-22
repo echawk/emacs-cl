@@ -122,7 +122,7 @@
 	((< code 0)	(push (lognot code) result))
 	(convert	(push (funcall convert code) result))
 	(t		(push code result))))
-    (concat (nreverse result))))
+    (host-string (nreverse result))))
 
 (defun char-code-upcase (code)
   (if (< code 128)
@@ -496,7 +496,7 @@ may be dotted if DOT-ALLOWED is true."
 	(setq char (READ-CHAR stream T nil T)))
       (unless *READ-SUPPRESS*
 	(push (CHAR-CODE char) codes)))
-    (cl:values (if *READ-SUPPRESS* nil (concat (nreverse codes))))))
+    (cl:values (if *READ-SUPPRESS* nil (host-string (nreverse codes))))))
 
 (defun quote-reader (stream ch)
   (let ((object (READ stream T nil T)))
@@ -551,7 +551,7 @@ may be dotted if DOT-ALLOWED is true."
        (*READ-SUPPRESS*		nil)
        ((null (rest codes))	(CODE-CHAR first))
        (t
-	(let ((name (concat (mapcar (lambda (code)
+	(let ((name (host-string (mapcar (lambda (code)
 				      (if (< code 0) (lognot code) code))
 				    (remq nil codes)))))
 	  (or (NAME-CHAR name)

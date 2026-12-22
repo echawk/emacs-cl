@@ -7,6 +7,11 @@
 
 ;;; System Class STRING
 
+(defun host-string (codes)
+  "An Emacs Lisp string of the characters whose codes are in a list."
+  ;; CONCAT would return a unibyte string for raw bytes.
+  (apply #'string codes))
+
 ;;; Type BASE-STRING
 
 ;;; Type SIMPLE-STRING

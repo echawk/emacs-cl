@@ -32,6 +32,43 @@
 (defun equal-hash (object)
   (logand most-positive-fixnum (bounded-equal-hash object 6)))
 
+(defun bounded-equalp-hash (object depth)
+  "Hash the first elements of lists and vectors.  Numbers that are = have the
+same hash, as do characters that differ in case."
+  (cond
+    ((zerop depth) 0)
+    ((CHARACTERP object)	(sxhash (CHAR-CODE (CHAR-UPCASE object))))
+    ;; Adding 0.0 makes the zeros the same.
+    ((REALP object)		(sxhash (+ 0.0 (FLOAT object))))
+    ((NUMBERP object)		(+ (sxhash (+ 0.0 (FLOAT (REALPART object))))
+				   (sxhash (+ 0.0 (FLOAT (IMAGPART object))))))
+    ((consp object)
+     (logxor (* 33 (bounded-equalp-hash (car object) (1- depth)))
+	     (bounded-equalp-hash (cdr object) (1- depth))))
+    ((VECTORP object)
+     ;; A vector of characters is EQUALP to a string.
+     (if (and (not (eq (LENGTH object) 0))
+	      (or (STRINGP object) (EVERY #'CHARACTERP object)))
+	 (sxhash (upcase (if (STRINGP object)
+			     (el-string object)
+			     (host-string (mapcar #'CHAR-CODE
+						  (sequence-to-list object))))))
+	 (let ((hash (LENGTH object)))
+	   (dotimes (i (min depth hash) hash)
+	     (setq hash (logxor (* 33 hash)
+				(bounded-equalp-hash (AREF object i)
+						     (1- depth))))))))
+    ((ARRAYP object)		(ARRAY-TOTAL-SIZE object))
+    ((PATHNAMEP object)		(bounded-equal-hash object depth))
+    ((hash-table-p object)	(hash-table-count object))
+    ;; The instances of a structure have the same first element.
+    ((and (vectorp object) (> (length object) 0))
+				(eql-hash (aref object 0)))
+    (t				(eql-hash object))))
+
+(defun equalp-hash (object)
+  (logand most-positive-fixnum (bounded-equalp-hash object 6)))
+
 (if (eval-when-compile (eq (type-of (make-hash-table)) 'hash-table))
     (progn
       (cl:defun MAKE-HASH-TABLE (&KEY TEST (SIZE 10) REHASH-SIZE
@@ -41,19 +78,7 @@
       (when (eval-when-compile (fboundp 'define-hash-table-test))
 	(define-hash-table-test 'EQL #'EQL #'eql-hash)
 	(define-hash-table-test 'EQUAL #'EQUAL #'equal-hash)
-	(define-hash-table-test 'EQUALP #'EQUALP #'equalp-hash)
-
-	(defun equalp-hash (object)
-	  (cond
-	    ((CHARACTERP object)	(sxhash (CHAR-UPCASE object)))
-	    ((REALP object)		(sxhash (FLOAT object)))
-	    ((NUMBERP object)		(+ (sxhash (FLOAT (REALPART object)))
-					   (sxhash (FLOAT (IMAGPART object)))))
-	    ((consp object)		(+ (equalp-hash (car object))
-					   (equalp-hash (cdr object))))
-	    ((ARRAYP object)		(equal-hash (ARRAY-DIMENSIONS object)))
-	    ((PATHNAMEP object)		(equal-hash object))
-	    (t				(eql-hash object)))))
+	(define-hash-table-test 'EQUALP #'EQUALP #'equalp-hash))
 
       (defun el-test (fn)
 	(cond
@@ -76,10 +101,11 @@
 	hash)
 
       (defun HASH-TABLE-P (object)
-	(hash-table-p object))
+	(if (hash-table-p object) 'T nil))
 
       (defun HASH-TABLE-TEST (hash)
-	(hash-table-test hash)))
+	(let ((test (hash-table-test hash)))
+	  (if (eq test 'eq) 'EQ test))))
 
     ;; If there isn't a real hash-table type, make one using defstruct.
     (progn
@@ -99,17 +125,12 @@
 (defun HASH-TABLE-COUNT (hash)
   (hash-table-count (htab hash)))
 
-(defun HASH-TABLE-REHASH-SIZE (hash)
-  ;; TODO
-  0)
+(fset 'HASH-TABLE-REHASH-SIZE (symbol-function 'hash-table-rehash-size))
 
-(defun HASH-TABLE-REHASH-THRESHOLD (hash)
-  ;; TODO
-  0)
+(fset 'HASH-TABLE-REHASH-THRESHOLD
+      (symbol-function 'hash-table-rehash-threshold))
 
-(defun HASH-TABLE-SIZE (hash)
-  ;; TODO
-  0)
+(fset 'HASH-TABLE-SIZE (symbol-function 'hash-table-size))
 
 (defun GETHASH (key hash &optional default)
   (let ((object (gethash key (htab hash) not-found)))
@@ -126,11 +147,13 @@
 	       `(GETHASH ,keytemp ,hashtemp ,@(when default-p `(,dtemp))))))
 
 (defun REMHASH (key hash)
-  (remhash key (htab hash)))
+  (let ((count (hash-table-count (htab hash))))
+    (remhash key (htab hash))
+    (if (eq count (hash-table-count (htab hash))) nil 'T)))
 
 (defun MAPHASH (fn hash)
-  (maphash (el-function fn) (htab hash))
-  nil)
+  (maphash (sequence-function fn) (htab hash))
+  (cl:values nil))
 
 (defun hashlist (hash)
   (let ((list nil))
@@ -151,4 +174,9 @@
   (clrhash (htab hash))
   hash)
 
-(fset 'SXHASH (symbol-function 'equal-hash))
+;;; Unlike equal-hash, this must return the same value for symbols with the
+;;; same name.
+(defun SXHASH (object)
+  (if (symbolp object)
+      (logand most-positive-fixnum (sxhash (SYMBOL-NAME object)))
+      (equal-hash object)))

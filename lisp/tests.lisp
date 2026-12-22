@@ -2234,6 +2234,33 @@
         (eq (minusp -1) (null nil)))
   (#t #t #t))
 
+(deftest "hash table attributes, and keys that equalp but not equal compares"
+  (let ((table (make-hash-table :test 'equalp)))
+    (setf (gethash "Abc" table) 1
+          (gethash 0.0 table) 2
+          (gethash #(1 #\a) table) 3)
+    (list (gethash "aBC" table) (gethash #(#\A #\b #\C) table)
+          (gethash -0.0 table) (gethash 0 table) (gethash #(1.0 #\A) table)
+          (mapcar (lambda (test) (hash-table-test (make-hash-table :test test)))
+                  '(eq eql equal equalp))
+          (typep (hash-table-rehash-size table) '(or (integer 1) (float (1.0))))
+          (typep (hash-table-rehash-threshold table) '(real 0 1))
+          (remhash 0 table) (remhash 'none table)
+          (= (sxhash (make-symbol "A")) (sxhash (make-symbol "A")))))
+  (1 1 2 2 3 (eq eql equal equalp) #t #t #t nil #t))
+
+(deftest "predicates return T, and symbol functions check their arguments"
+  (list (vectorp "a") (arrayp #*1) (bit-vector-p #*1) (simple-vector-p #(1))
+        (floatp 1.0) (characterp #\a) (constantp 1) (boundp '*package*)
+        (hash-table-p (make-hash-table)) (keywordp :a) (packagep *package*)
+        (get (let ((s (make-symbol "S"))) (setf (get s 'a) 'b) s) 'b :default)
+        (mapcar (lambda (f)
+                  (handler-case (funcall f 1)
+                    (type-error () :type-error)))
+                (list #'symbol-package #'make-symbol #'gentemp #'boundp)))
+  (t t t t t t t t t t t :default
+   (:type-error :type-error :type-error :type-error)))
+
 (deftest "equal hash keys containing mutable identity objects"
   (let* ((vector (vector 0))
          (key (list vector))

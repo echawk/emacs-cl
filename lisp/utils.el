@@ -51,9 +51,11 @@
 	 (nreverse result)))))
 
 (defun vector-and-typep (object type)
-  (and (vectorp object)
-       (> (length object) 0)
-       (eq (aref object 0) type)))
+  (if (and (vectorp object)
+	   (> (length object) 0)
+	   (eq (aref object 0) type))
+      'T
+      nil))
 
 (defun curry (fn &rest args1)
   `(lambda (&rest args2)

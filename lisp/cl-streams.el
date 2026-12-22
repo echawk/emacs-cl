@@ -472,7 +472,7 @@ itself."
 	(while (not (or (eq (setq char (read-native-char stream)) :eof)
 			(ch= char 10)))
 	  (push (CHAR-CODE char) codes))
-	(values (concat (nreverse codes)) char))))
+	(values (host-string (nreverse codes)) char))))
 
 (cl:defun READ-LINE (&OPTIONAL stream-designator (eof-error-p T)
 			       eof-value recursive-p)
@@ -1134,14 +1134,13 @@ or nil if they're characters."
    (kw end) end
    (kw read-fn) #'read-string-char))
 
-;;; The content of a string output stream is a list, in reverse, of strings
-;;; and of lists of one character code each.
+;;; The content of a string output stream is a list of strings in reverse.
 (cl:defun MAKE-STRING-OUTPUT-STREAM (&KEY (ELEMENT-TYPE 'CHARACTER))
   (mk-STRING-STREAM
    (kw direction) (kw OUTPUT)
    (kw ELEMENT-TYPE) ELEMENT-TYPE
    (kw write-fn) (lambda (char stream)
-		   (push (list (CHAR-CODE char)) (STREAM-content stream)))
+		   (push (string (CHAR-CODE char)) (STREAM-content stream)))
    (kw write-string-fn) (lambda (string stream)
 			  (push string (STREAM-content stream)))))
 
