@@ -1,4 +1,4 @@
-;;;; -*- mode: emacs-lisp; lexical-binding: nil -*-
+;;;; -*- mode: emacs-lisp; lexical-binding: t -*-
 ;;;
 ;;; Copyright (C) 2003, 2004 Lars Brinkhoff.
 ;;; This file implements operators in chapter 15, Arrays.
@@ -12,18 +12,20 @@
 ;;; System Class	BIT-VECTOR
 ;;; Type		SIMPLE-BIT-VECTOR
 
-(define-storage-layout array (dims storage offset))
+;;; Strings, bool-vectors, and [SIMPLE-VECTOR ...] vectors represent the
+;;; simple vectors.  All other arrays are represented by a header:
+;;;
+;;;	[<tag> <size or dimensions> <storage> <offset> <fill pointer>
+;;;	 <adjustable>]
+;;;
+;;; If the offset is nil, the storage is an Emacs Lisp string, bool-vector,
+;;; or vector owned by the header, holding the elements in row-major order.
+;;; Otherwise, the array is displaced: the storage is another Common Lisp
+;;; array, and the offset is a row-major index into it.
 
-(define-storage-layout vector (size storage offset fp))
+(define-storage-layout array (dims storage offset fp adjustable))
 
-(defun set-initial-contents (n i storage contents fn)
-  (cond
-    ((zerop n)	(aset storage 0 (funcall fn contents)))
-    ((eq n 1)	(dosequence (x contents i)
-		  (aset storage i (funcall fn x))
-		  (incf i)))
-    (t		(dosequence (x contents i)
-		  (setq i (set-initial-contents (1- n) i storage x fn))))))
+(define-storage-layout vector (size storage offset fp adjustable))
 
 (defun bit-bool (bit)
   (ecase bit
@@ -51,175 +53,342 @@
     (aset vector 0 'SIMPLE-VECTOR)
     vector))
 
-(cl:defun MAKE-ARRAY (dimensions &KEY (ELEMENT-TYPE T) INITIAL-ELEMENT
-		      INITIAL-CONTENTS ADJUSTABLE FILL-POINTER
-		      DISPLACED-TO DISPLACED-INDEX-OFFSET)
-  (setq dimensions (ensure-list dimensions))
-  (when (eq FILL-POINTER T)
-    (setq FILL-POINTER (just-one dimensions)))
-  (let* ((size (apply #'cl:* dimensions))
-	 (start-index 0)
-	 (ndims (length dimensions))
-	 (vectorp (eq ndims 1))
-	 (simplep (not (or ADJUSTABLE
-			   FILL-POINTER
-			   DISPLACED-TO
-			   (not vectorp)))))
-    (multiple-value-bind (initial-element make-fn convert-fn
-			  vector-type array-type)
-	(ecase (UPGRADED-ARRAY-ELEMENT-TYPE ELEMENT-TYPE)
-	  (BIT
-	   (values (or INITIAL-ELEMENT 0)
-		   ;; TODO: clean up
-		   (if (fboundp 'make-bool-vector)
-				#'make-bool-vector
-				#'make-bit-vector)
-		   (if (fboundp 'make-bool-vector) #'bit-bool #'IDENTITY)
-		   'BIT-VECTOR
-		   'bit-array))
-	  (CHARACTER
-	   (values (or INITIAL-ELEMENT (ch 0))
-		   #'make-string
-		   (if use-character-type-p #'IDENTITY #'CHAR-CODE)
-		   'STRING
-		   'char-array))
-	  ((T)
-	   (when simplep
-	     (setq start-index 1))
-	   (values INITIAL-ELEMENT
-		   (if simplep #'make-simple-vector #'make-vector)
-		   #'IDENTITY
-		   'VECTOR
-		   'ARRAY)))
-      (let ((storage (or DISPLACED-TO
-			 (funcall make-fn size
-				  (funcall convert-fn initial-element)))))
-	(when INITIAL-CONTENTS
-	  (set-initial-contents
-	   ndims start-index storage INITIAL-CONTENTS convert-fn))
-	(cond
-	  (simplep	storage)
-	  (vectorp	(vector vector-type (just-one dimensions) storage
-				DISPLACED-INDEX-OFFSET FILL-POINTER))
-	  (t		(vector array-type dimensions storage
-				DISPLACED-INDEX-OFFSET)))))))
+(defun header-element-type (array)
+  "The element type of an array represented by a header, or `not-array'
+if ARRAY isn't one."
+  (case (aref array 0)
+    ((VECTOR ARRAY)		'T)
+    ((STRING char-array)	'CHARACTER)
+    ((BIT-VECTOR bit-array)	'BIT)
+    ((nil-vector nil-array)	nil)
+    (t				'not-array)))
 
+(defun array-header-tag (element-type vectorp)
+  (ecase element-type
+    ((T)	(if vectorp 'VECTOR 'ARRAY))
+    (CHARACTER	(if vectorp 'STRING 'char-array))
+    (BIT	(if vectorp 'BIT-VECTOR 'bit-array))
+    ((nil)	(if vectorp 'nil-vector 'nil-array))))
+
+(defun make-array-storage (element-type size initial-element)
+  "Make Emacs Lisp storage for SIZE elements.  An INITIAL-ELEMENT of nil
+stands for the default."
+  (ecase element-type
+    ((T)	(make-vector size initial-element))
+    (CHARACTER	(make-string size (if initial-element
+				      (CHAR-CODE initial-element)
+				      0)))
+    (BIT	(make-bit-vector size (or initial-element 0)))
+    ((nil)	nil)))
+
+(defun storage-set (element-type storage index object)
+  (ecase element-type
+    ((T)	(aset storage index object))
+    (CHARACTER	(aset storage index (CHAR-CODE object)))
+    (BIT	(setf (bref storage index) object)))
+  object)
+
+(defun set-initial-contents (dims index element-type storage contents)
+  "Store CONTENTS, nested as DIMS says, in STORAGE from INDEX on.  Return
+the index after the last element stored."
+  (cond
+    ((null dims)
+     (storage-set element-type storage index contents)
+     (1+ index))
+    (t
+     (unless (eql (LENGTH contents) (first dims))
+       (ERROR "~S doesn't have ~D elements, as the array dimensions require."
+	      contents (first dims)))
+     (if (rest dims)
+	 (dosequence (x contents)
+	   (setq index (set-initial-contents (rest dims) index element-type
+					     storage x)))
+	 (dosequence (x contents)
+	   (storage-set element-type storage index x)
+	   (incf index)))
+     index)))
+
+(defun check-displacement (array element-type size offset)
+  (unless (ARRAYP array)
+    (type-error array 'ARRAY))
+  (unless (eq (ARRAY-ELEMENT-TYPE array) element-type)
+    (type-error array (list 'ARRAY element-type)))
+  (unless (and (integerp offset) (>= offset 0)
+	       (<= (+ offset size) (ARRAY-TOTAL-SIZE array)))
+    (ERROR "An array of ~D elements can't be displaced to ~S with offset ~S."
+	   size array offset)))
+
+(defun check-array-dimensions (dims)
+  (dolist (dim dims dims)
+    (unless (and (integerp dim) (>= dim 0))
+      (type-error dim (list 'INTEGER 0 (list ARRAY-DIMENSION-LIMIT))))))
+
+(defun check-fill-pointer (fill-pointer size)
+  (cond
+    ((eq fill-pointer T)
+     size)
+    ((and (integerp fill-pointer) (<= 0 fill-pointer) (<= fill-pointer size))
+     fill-pointer)
+    (t
+     (type-error fill-pointer (list 'INTEGER 0 size)))))
+
+(cl:defun MAKE-ARRAY (dimensions &KEY (ELEMENT-TYPE T) INITIAL-ELEMENT
+		      (INITIAL-CONTENTS nil contents-p)
+		      ADJUSTABLE FILL-POINTER
+		      DISPLACED-TO (DISPLACED-INDEX-OFFSET 0))
+  (let* ((dims (check-array-dimensions (ensure-list dimensions)))
+	 (size (apply #'* dims))
+	 (vectorp (and dims (null (rest dims))))
+	 (type (UPGRADED-ARRAY-ELEMENT-TYPE ELEMENT-TYPE)))
+    (when FILL-POINTER
+      (unless vectorp
+	(ERROR "Only vectors have fill pointers, not arrays of rank ~D."
+	       (length dims)))
+      (setq FILL-POINTER (check-fill-pointer FILL-POINTER size)))
+    (cond
+      (DISPLACED-TO
+       (check-displacement DISPLACED-TO type size DISPLACED-INDEX-OFFSET)
+       (vector (array-header-tag type vectorp) (if vectorp size dims)
+	       DISPLACED-TO DISPLACED-INDEX-OFFSET FILL-POINTER
+	       (and ADJUSTABLE T)))
+      ((and vectorp (eq type 'T) (not ADJUSTABLE) (not FILL-POINTER))
+       (let ((vector (make-simple-vector size INITIAL-ELEMENT)))
+	 (when contents-p
+	   (set-initial-contents dims 1 type vector INITIAL-CONTENTS))
+	 vector))
+      (t
+       (let ((storage (make-array-storage type size INITIAL-ELEMENT)))
+	 (when contents-p
+	   (set-initial-contents dims 0 type storage INITIAL-CONTENTS))
+	 (if (and vectorp type (not ADJUSTABLE) (not FILL-POINTER))
+	     storage
+	     (vector (array-header-tag type vectorp) (if vectorp size dims)
+		     storage nil FILL-POINTER (and ADJUSTABLE T))))))))
+
+(defun simple-array-p (object)
+  (or (stringp object)
+      (bit-vector-p object)
+      (and (vectorp object)
+	   (> (length object) 0)
+	   (or (eq (aref object 0) 'SIMPLE-VECTOR)
+	       (and (not (eq (header-element-type object) 'not-array))
+		    (simple-header-p object))))))
+
+(defun simple-header-p (array)
+  (not (or (array-offset array) (array-fp array) (array-adjustable array))))
+
+(defun array-own-storage (array)
+  "The Emacs Lisp string, bool-vector, or vector which holds exactly the
+elements of ARRAY, disregarding any fill pointer, or nil if there's none."
+  (cond
+    ((or (stringp array) (bit-vector-p array))
+     array)
+    ((or (eq (aref array 0) 'SIMPLE-VECTOR) (array-offset array))
+     nil)
+    (t
+     (array-storage array))))
 
 (defun cl-vector (vector)
   (unless (vectorp vector)
     (type-error vector 'vector))
-  (vector 'VECTOR (length vector) vector 0 nil))
+  (vector 'VECTOR (length vector) vector nil nil T))
 
 (defun el-vector (vector)
   (unless (VECTORP vector)
     (type-error vector 'VECTOR))
-  (if (and (eq (aref vector 0) 'VECTOR)
-	   (eq (vector-size vector) (length (vector-storage vector)))
-	   (zerop (vector-offset vector)))
-      (vector-storage vector)
-      (let* ((size (LENGTH vector))
-	     (new (make-vector size nil)))
-	(dotimes (i size)
-	  (aset new i (AREF vector i)))
-	new)))
+  (let ((size (LENGTH vector))
+	(storage (array-own-storage vector)))
+    (if (and (vectorp storage) (eq size (length storage)))
+	storage
+	(let ((new (make-vector size nil)))
+	  (dotimes (i size)
+	    (aset new i (AREF vector i)))
+	  new))))
 
 (defun el-string (string)
-  (unless (STRINGP string)
-    (type-error string 'STRING))
-  (cond
-    ((stringp string)
-     string)
-    ((and (stringp (vector-storage string))
-          (= (LENGTH string) (length (vector-storage string)))
-          (zerop (or (vector-offset string) 0)))
-     (vector-storage string))
-    (t
-     (let* ((size (LENGTH string))
-	    (new (make-string size 0)))
-       (dotimes (i size)
-	 (aset new i (el-char (CHAR string i))))
-       new))))
+  (if (stringp string)
+      string
+      (progn
+	(unless (STRINGP string)
+	  (type-error string 'STRING))
+	(let ((size (LENGTH string))
+	      (storage (array-own-storage string)))
+	  (cond
+	    ((null storage)
+	     (let ((new (make-string size 0)))
+	       (dotimes (i size)
+		 (aset new i (CHAR-CODE (CHAR string i))))
+	       new))
+	    ((eq size (length storage))
+	     storage)
+	    (t
+	     (substring storage 0 size)))))))
 
 (defun el-bool-vector (bool-vector)
   (unless (BIT-VECTOR-P bool-vector)
     (type-error bool-vector 'BIT-VECTOR))
+  (let ((size (LENGTH bool-vector))
+	(storage (array-own-storage bool-vector)))
+    (if (and storage (eq size (length storage)))
+	storage
+	(let ((new (make-bit-vector size 0)))
+	  (dotimes (i size)
+	    (setf (bref new i) (BIT bool-vector i)))
+	  new))))
+
+(defun copy-array-elements (from from-dims from-index to to-dims to-index)
+  "Copy the elements with subscripts valid for both arrays."
   (cond
-    ((bool-vectorp bool-vector)
-     bool-vector)
-    ((and (eq (vector-size bool-vector)
-	      (length (vector-storage bool-vector)))
-	  (zerop (vector-offset bool-vector)))
-     (vector-storage bool-vector))
+    ((null from-dims)
+     (set-row-major-aref to to-index (ROW-MAJOR-AREF from from-index)))
+    ((null (rest from-dims))
+     (dotimes (i (min (first from-dims) (first to-dims)))
+       (set-row-major-aref to (+ to-index i)
+			   (ROW-MAJOR-AREF from (+ from-index i)))))
     (t
-     (let* ((size (LENGTH bool-vector))
-	    (new (make-bool-vector size 0)))
-       (dotimes (i size)
-	 (aset new i (not (zerop (BIT bool-vector i)))))
-       new))))
+     (let ((from-stride (apply #'* (rest from-dims)))
+	   (to-stride (apply #'* (rest to-dims))))
+       (dotimes (i (min (first from-dims) (first to-dims)))
+	 (copy-array-elements
+	  from (rest from-dims) (+ from-index (* i from-stride))
+	  to (rest to-dims) (+ to-index (* i to-stride))))))))
 
 (cl:defun ADJUST-ARRAY (array new-dimensions
-			&KEY (ELEMENT-TYPE (ARRAY-ELEMENT-TYPE array)) INITIAL-ELEMENT
-			     (INITIAL-CONTENTS nil contents-supplied-p)
-			     FILL-POINTER DISPLACED-TO DISPLACED-INDEX-OFFSET)
-  (cond
-    ((and (ADJUSTABLE-ARRAY-P array) (VECTORP array)
-          (null (vector-offset array)) (null DISPLACED-TO))
-     (let* ((size (just-one (ensure-list new-dimensions)))
-            (old-pointer (vector-fp array))
-            (pointer (cond ((eq FILL-POINTER T) size)
-                           (FILL-POINTER)
-                           (old-pointer (min old-pointer size)))))
-       (unless (eq (ARRAY-ELEMENT-TYPE array) (UPGRADED-ARRAY-ELEMENT-TYPE ELEMENT-TYPE))
-         (ERROR 'TYPE-ERROR))
-       (when (and FILL-POINTER (null old-pointer))
-         (ERROR 'TYPE-ERROR))
-       (when (and pointer (not (and (integerp pointer) (<= 0 pointer size))))
-         (ERROR 'TYPE-ERROR))
-       (let ((adjusted (MAKE-ARRAY size (kw ELEMENT-TYPE) ELEMENT-TYPE
-                                   (kw ADJUSTABLE) T
-                                   (kw INITIAL-ELEMENT) INITIAL-ELEMENT
-                                   (kw INITIAL-CONTENTS) INITIAL-CONTENTS)))
-         (unless contents-supplied-p
-           (dotimes (index (min size (vector-size array)))
-             (ASET (AREF array index) adjusted index)))
-         (setf (vector-storage array) (vector-storage adjusted)
-               (vector-size array) size
-               (vector-fp array) pointer)
-         (cl:values array))))
-    ((ADJUSTABLE-ARRAY-P array)
-     (error "Unsupported adjustable array layout"))
-    (t
-      (MAKE-ARRAY new-dimensions
-		  (kw ELEMENT-TYPE) ELEMENT-TYPE
-		  (kw INITIAL-ELEMENT) INITIAL-ELEMENT
-		  (kw INITIAL-CONTENTS) INITIAL-CONTENTS
-		  (kw FILL-POINTER) FILL-POINTER
-		  (kw DISPLACED-TO) DISPLACED-TO
-		  (kw DISPLACED-INDEX-OFFSET) DISPLACED-INDEX-OFFSET))))
+			&KEY (ELEMENT-TYPE nil type-p) INITIAL-ELEMENT
+			     (INITIAL-CONTENTS nil contents-p)
+			     FILL-POINTER DISPLACED-TO
+			     (DISPLACED-INDEX-OFFSET 0))
+  (let* ((dims (check-array-dimensions (ensure-list new-dimensions)))
+	 (old-dims (ARRAY-DIMENSIONS array))
+	 (size (apply #'* dims))
+	 (type (ARRAY-ELEMENT-TYPE array))
+	 (adjustable (ADJUSTABLE-ARRAY-P array))
+	 (vectorp (and dims (null (rest dims))))
+	 (old-pointer (and vectorp adjustable (vector-fp array))))
+    (unless (eql (length dims) (length old-dims))
+      (ERROR "~S doesn't have the rank of ~S." new-dimensions array))
+    (when (and type-p
+	       (not (eq type (UPGRADED-ARRAY-ELEMENT-TYPE ELEMENT-TYPE))))
+      (type-error array (list 'ARRAY ELEMENT-TYPE)))
+    (cond
+      ((and FILL-POINTER (null old-pointer))
+       (type-error array '(AND VECTOR (SATISFIES ARRAY-HAS-FILL-POINTER-P))))
+      (FILL-POINTER
+       (setq FILL-POINTER (check-fill-pointer FILL-POINTER size)))
+      (old-pointer
+       (setq FILL-POINTER (min old-pointer size))))
+    (let ((new (if DISPLACED-TO
+		   (MAKE-ARRAY dims (kw ELEMENT-TYPE) type
+			       (kw DISPLACED-TO) DISPLACED-TO
+			       (kw DISPLACED-INDEX-OFFSET)
+			       DISPLACED-INDEX-OFFSET)
+		   (if contents-p
+		       (MAKE-ARRAY dims (kw ELEMENT-TYPE) type
+				   (kw ADJUSTABLE) adjustable
+				   (kw INITIAL-CONTENTS) INITIAL-CONTENTS)
+		       (MAKE-ARRAY dims (kw ELEMENT-TYPE) type
+				   (kw ADJUSTABLE) adjustable
+				   (kw INITIAL-ELEMENT) INITIAL-ELEMENT)))))
+      (unless (or DISPLACED-TO contents-p (null type))
+	(copy-array-elements array old-dims 0 new dims 0))
+      (cond
+	(adjustable
+	 (setf (array-dims array) (array-dims new)
+	       (array-storage array) (array-storage new)
+	       (array-offset array) (array-offset new)
+	       (array-fp array) FILL-POINTER
+	       (array-adjustable array) T)
+	 (cl:values array))
+	(t
+	 (cl:values new))))))
 
 (defun ADJUSTABLE-ARRAY-P (array)
-  (and (vectorp array)
-       (case (aref array 0)
-	 ((BIT-VECTOR bit-array STRING char-array VECTOR ARRAY) T))))
+  (unless (ARRAYP array)
+    (type-error array 'ARRAY))
+  (if (simple-array-p array) nil T))
 
-(defun AREF (array &rest subscripts)
+(defun invalid-index (index size)
+  (type-error index (list 'INTEGER 0 (list size))))
+
+(defun wrong-subscripts (array)
+  (ERROR 'PROGRAM-ERROR))
+
+(defun row-major-index (array subscripts)
+  "Like ARRAY-ROW-MAJOR-INDEX, for an array represented by a header."
+  (let ((dims (array-dims array))
+	(index 0))
+    (unless (listp dims)
+      (setq dims (list dims)))
+    (while dims
+      (let ((dim (pop dims))
+	    (subscript (if subscripts
+			   (pop subscripts)
+			   (wrong-subscripts array))))
+	(unless (and (integerp subscript) (<= 0 subscript) (< subscript dim))
+	  (invalid-index subscript dim))
+	(setq index (+ (* index dim) subscript))))
+    (when subscripts
+      (wrong-subscripts array))
+    index))
+
+(defun header-aref (array index)
+  "The element of ARRAY, represented by a header, at row-major INDEX."
+  (let ((storage (array-storage array))
+	(offset (array-offset array)))
+    (if offset
+	(let ((size (ARRAY-TOTAL-SIZE array)))
+	  (unless (and (<= 0 index) (< index size))
+	    (invalid-index index size))
+	  (ROW-MAJOR-AREF storage (+ offset index)))
+	(case (aref array 0)
+	  ((VECTOR ARRAY)		(aref storage index))
+	  ((STRING char-array)		(CODE-CHAR (aref storage index)))
+	  ((BIT-VECTOR bit-array)	(bref storage index))
+	  ((nil-vector nil-array)	(invalid-index index 0))
+	  (t				(type-error array 'ARRAY))))))
+
+(defun header-aset (array index object)
+  (let ((storage (array-storage array))
+	(offset (array-offset array)))
+    (if offset
+	(let ((size (ARRAY-TOTAL-SIZE array)))
+	  (unless (and (<= 0 index) (< index size))
+	    (invalid-index index size))
+	  (set-row-major-aref storage (+ offset index) object))
+	(case (aref array 0)
+	  ((VECTOR ARRAY)		(aset storage index object))
+	  ((STRING char-array)		(aset storage index (CHAR-CODE object)))
+	  ((BIT-VECTOR bit-array)	(setf (bref storage index) object))
+	  ((nil-vector nil-array)	(type-error object nil))
+	  (t				(type-error array 'ARRAY)))))
+  object)
+
+(defun check-header (array)
+  (unless (and (vectorp array)
+	       (> (length array) 0)
+	       (not (eq (header-element-type array) 'not-array)))
+    (type-error array 'ARRAY)))
+
+;;; Most calls have one subscript, so take it as an optional argument to
+;;; avoid consing a list.
+(defun AREF (array &optional index &rest subscripts)
   (cond
-    ((BIT-VECTOR-P array)
-     (BIT array (just-one subscripts)))
-    ((STRINGP array)
-     (CHAR array (just-one subscripts)))
     ((vector-and-typep array 'SIMPLE-VECTOR)
-     (SVREF array (just-one subscripts)))
-    ((vector-and-typep array 'VECTOR)
-     (aref (array-storage array) (just-one subscripts)))
-    ((vector-and-typep array 'ARRAY)
-     (aref (array-storage array) (apply #'ARRAY-ROW-MAJOR-INDEX array subscripts)))
-    ((vector-and-typep array 'bit-array)
-     (BIT (array-storage array) (apply #'ARRAY-ROW-MAJOR-INDEX array subscripts)))
-    ((vector-and-typep array 'char-array)
-     (CHAR (array-storage array) (apply #'ARRAY-ROW-MAJOR-INDEX array subscripts)))
+     (when (or subscripts (null index))
+       (wrong-subscripts array))
+     (SVREF array index))
+    ((stringp array)
+     (when (or subscripts (null index))
+       (wrong-subscripts array))
+     (CODE-CHAR (aref array index)))
+    ((bit-vector-p array)
+     (when (or subscripts (null index))
+       (wrong-subscripts array))
+     (bref array index))
     (t
-     (type-error array 'ARRAY))))
+     (check-header array)
+     (header-aref array (row-major-index
+			 array (and index (cons index subscripts)))))))
 
 (defsetf AREF (array &rest subscripts) (obj)
   `(ASET ,obj ,array ,@subscripts))
@@ -234,150 +403,201 @@
 	       `(ASET ,obj ,atemp ,@stemps)
 	       `(AREF ,atemp ,@stemps))))
 
-;;; ASET's body is macroexpanded when it's loaded, so these setters must
-;;; already exist.
+;;; Function bodies are macroexpanded when they're loaded, so these
+;;; setters must already exist.
 (defsetf SVREF (vector index) (object)
-  `(setf (aref ,vector (1+ ,index)) ,object))
+  `(SET-SVREF ,object ,vector ,index))
 
-(defsetf BIT set-bit)
+(defsetf BIT (array &rest subscripts) (bit)
+  `(ASET ,bit ,array ,@subscripts))
 
-(defun ASET (object array &rest subscripts)
+(defun ASET (object array &optional index &rest subscripts)
   (cond
-    ((BIT-VECTOR-P array)
-     (setf (BIT array (just-one subscripts)) object))
-    ((STRINGP array)
-     (setf (CHAR array (just-one subscripts)) object))
     ((vector-and-typep array 'SIMPLE-VECTOR)
-     (setf (SVREF array (just-one subscripts)) object))
-    ((vector-and-typep array 'VECTOR)
-     (aset (array-storage array) (just-one subscripts) object))
-    ((vector-and-typep array 'ARRAY)
-     (aset (array-storage array)
-	   (apply #'ARRAY-ROW-MAJOR-INDEX array subscripts)
-	   object))
-    ((vector-and-typep array 'bit-array)
-     (aset (array-storage array)
-	   (apply #'ARRAY-ROW-MAJOR-INDEX array subscripts)
-	   (bit-bool object)))
-    ((vector-and-typep array 'char-array)
-     (aset (array-storage array)
-	   (apply #'ARRAY-ROW-MAJOR-INDEX array subscripts)
-	   (CHAR-CODE object)))
+     (when (or subscripts (null index))
+       (wrong-subscripts array))
+     (SET-SVREF object array index))
+    ((stringp array)
+     (when (or subscripts (null index))
+       (wrong-subscripts array))
+     (aset array index (CHAR-CODE object)))
+    ((bit-vector-p array)
+     (when (or subscripts (null index))
+       (wrong-subscripts array))
+     (setf (bref array index) object))
     (t
-     (type-error array 'ARRAY))))
+     (check-header array)
+     (header-aset array
+		  (row-major-index array (and index (cons index subscripts)))
+		  object)))
+  object)
 
 (defun ARRAY-DIMENSION (array axis)
   (let ((dims (ARRAY-DIMENSIONS array)))
-    (if (< axis (length dims))
-	(nth axis dims)
-	(ERROR "ARRAY-DIMENSION axis out of range."))))
+    (unless (and (integerp axis) (<= 0 axis) (< axis (length dims)))
+      (invalid-index axis (length dims)))
+    (nth axis dims)))
 
 (defun ARRAY-DIMENSIONS (array)
   (cond
     ((or (stringp array)
 	 (bit-vector-p array))	(list (length array)))
     ((SIMPLE-VECTOR-P array)	(list (1- (length array))))
-    ((VECTORP array)		(list (vector-size array)))
-    ((ARRAYP array)		(array-dims array))
-    (t				(type-error array 'ARRAY))))
+    (t
+     (check-header array)
+     (let ((dims (array-dims array)))
+       (if (integerp dims) (list dims) dims)))))
 
 (defun ARRAY-ELEMENT-TYPE (array)
   (cond
-    ((stringp array)			'CHARACTER)
-    ((bit-vector-p array)		'BIT)
-    ((vectorp array)
-     (case (aref array 0)
-       ((BIT-VECTOR bit-array)		'BIT)
-       ((STRING char-array)		'CHARACTER)
-       ((SIMPLE-VECTOR VECTOR ARRAY)	'T)
-       (t				(type-error array 'ARRAY))))
-    (t					(type-error array 'ARRAY))))
+    ((stringp array)		'CHARACTER)
+    ((bit-vector-p array)	'BIT)
+    ((SIMPLE-VECTOR-P array)	'T)
+    (t
+     (check-header array)
+     (header-element-type array))))
 
 (defun ARRAY-HAS-FILL-POINTER-P (array)
   (unless (ARRAYP array)
     (type-error array 'ARRAY))
   (and (vectorp array)
-       (memq (aref array 0) '(VECTOR STRING BIT-VECTOR))))
+       (not (eq (aref array 0) 'SIMPLE-VECTOR))
+       (array-fp array)
+       T))
 
 (defun ARRAY-DISPLACEMENT (array)
   (unless (ARRAYP array)
     (type-error array 'ARRAY))
   (if (or (bit-vector-p array)
 	  (stringp array)
-	  (eq (aref array 0) 'SIMPLE-VECTOR))
+	  (eq (aref array 0) 'SIMPLE-VECTOR)
+	  (null (array-offset array)))
       (cl:values nil 0)
       (cl:values (array-storage array) (array-offset array))))
 
 (defun ARRAY-IN-BOUNDS-P (array &rest subscripts)
-  (unless (ARRAYP array)
-    (type-error array 'ARRAY))
-  (and (not (some #'MINUSP subscripts))
-       (every #'cl:< subscripts (ARRAY-DIMENSIONS array))))
+  (let ((dims (ARRAY-DIMENSIONS array)))
+    (unless (eql (length subscripts) (length dims))
+      (wrong-subscripts array))
+    (if (every (lambda (subscript dim)
+		 (unless (INTEGERP subscript)
+		   (type-error subscript 'INTEGER))
+		 (and (integerp subscript) (<= 0 subscript) (< subscript dim)))
+	       subscripts dims)
+	T nil)))
 
 (defun ARRAY-RANK (array)
-  (unless (ARRAYP array)
-    (type-error array 'ARRAY))
   (length (ARRAY-DIMENSIONS array)))
 
 (defun ARRAY-ROW-MAJOR-INDEX (array &rest subscripts)
-  (unless (ARRAYP array)
-    (type-error array 'ARRAY))
-  (apply #'cl:+ (maplist (lambda (x y) (cl:* (car x) (apply #'cl:* (cdr y))))
-			 subscripts (ARRAY-DIMENSIONS array))))
+  (unless (apply #'ARRAY-IN-BOUNDS-P array subscripts)
+    (ERROR "The subscripts ~S are out of bounds for an array with dimensions ~S."
+	   subscripts (ARRAY-DIMENSIONS array)))
+  (let ((index 0))
+    (dolist (dim (ARRAY-DIMENSIONS array) index)
+      (setq index (+ (* index dim) (pop subscripts))))))
 
 (defun ARRAY-TOTAL-SIZE (array)
-  (unless (ARRAYP array)
-    (type-error array 'ARRAY))
-  (reduce #'* (ARRAY-DIMENSIONS array)))
+  (cond
+    ((or (stringp array)
+	 (bit-vector-p array))	(length array))
+    ((SIMPLE-VECTOR-P array)	(1- (length array)))
+    (t
+     (check-header array)
+     (let ((dims (array-dims array)))
+       (if (integerp dims) dims (apply #'* dims))))))
 
 (defun ARRAYP (object)
   (or (stringp object)
       (bit-vector-p object)
       (and (vectorp object)
+	   (> (length object) 0)
 	   (case (aref object 0)
-	     ((BIT-VECTOR bit-array STRING char-array
-	       SIMPLE-VECTOR VECTOR ARRAY) T)))))
+	     ((SIMPLE-VECTOR VECTOR STRING BIT-VECTOR ARRAY char-array
+	       bit-array nil-vector nil-array) T)))))
+
+(defun check-has-fill-pointer (vector)
+  (unless (and (VECTORP vector) (ARRAY-HAS-FILL-POINTER-P vector))
+    (type-error vector '(AND VECTOR (SATISFIES ARRAY-HAS-FILL-POINTER-P)))))
 
 (defun FILL-POINTER (vector)
-  (unless (ARRAY-HAS-FILL-POINTER-P vector)
-    (ERROR 'TYPE-ERROR))
+  (check-has-fill-pointer vector)
   (vector-fp vector))
 
-(defsetf FILL-POINTER (vector) (fill-pointer)
-  `(setf (vector-fp ,vector) ,fill-pointer))
+(defun set-fill-pointer (vector fill-pointer)
+  (check-has-fill-pointer vector)
+  (setf (vector-fp vector)
+	(check-fill-pointer fill-pointer (vector-size vector))))
 
-(DEFSETF FILL-POINTER (vector) (fill-pointer)
-  `(aset ,vector 4 ,fill-pointer))
+(defsetf FILL-POINTER set-fill-pointer)
+
+(DEFSETF FILL-POINTER set-fill-pointer)
 
 (defun ROW-MAJOR-AREF (array index)
   (cond
-    ((VECTORP array)
-     (AREF array index))
-    ((ARRAYP array)
-     (aref (array-storage array) index))
+    ((SIMPLE-VECTOR-P array)	(SVREF array index))
+    ((stringp array)		(CODE-CHAR (aref array index)))
+    ((bit-vector-p array)	(bref array index))
     (t
-     (type-error array 'ARRAY))))
+     (check-header array)
+     (header-aref array index))))
 
-(defsetf ROW-MAJOR-AREF (array index) (new)
-  `(cond
-    ((VECTORP ,array)
-     (setf (AREF ,array ,index) ,new))
-    ((ARRAYP array)
-     (aset (array-storage ,array) ,index ,new))
+(defun set-row-major-aref (array index object)
+  (cond
+    ((SIMPLE-VECTOR-P array)	(SET-SVREF object array index))
+    ((stringp array)		(aset array index (CHAR-CODE object)))
+    ((bit-vector-p array)	(setf (bref array index) object))
     (t
-     (type-error array 'ARRAY))))
+     (check-header array)
+     (header-aset array index object)))
+  object)
+
+(defsetf ROW-MAJOR-AREF set-row-major-aref)
+
+(DEFSETF ROW-MAJOR-AREF set-row-major-aref)
 
 (defun UPGRADED-ARRAY-ELEMENT-TYPE (type &optional env)
   (case type
     ((nil)		nil)
     (BIT		'BIT)
     (CHARACTER		'CHARACTER)
-    (T			'T)
+    ((T)		'T)
     (t
-     (subtypecase type
-       (BIT		'BIT)
-       (CHARACTER	'CHARACTER)
-       (T		'T)))))
+     (when (eq type star)
+       (type-error type 'type-specifier))
+     (cl:values (upgrade-element-type (expand-type type env))))))
+
+(defun upgrade-element-type (type)
+  ;; SUBTYPEP is slow, so avoid it for the most common types.
+  (case (if (consp type) (first type) type)
+    ((nil)
+     nil)
+    (CHARACTER
+     'CHARACTER)
+    ((SYMBOL LIST CONS NULL FUNCTION NUMBER REAL RATIONAL FLOAT
+      SHORT-FLOAT SINGLE-FLOAT DOUBLE-FLOAT LONG-FLOAT COMPLEX T)
+     'T)
+    (INTEGER
+     (upgrade-integer-type (if (consp type) (rest type) nil)))
+    (t
+     (cond
+       ((SUBTYPEP type nil)		nil)
+       ((SUBTYPEP type 'BIT)		'BIT)
+       ((SUBTYPEP type 'CHARACTER)	'CHARACTER)
+       (t				'T)))))
+
+(defun upgrade-integer-type (bounds)
+  (let ((low (if bounds (first bounds) star))
+	(high (if (rest bounds) (second bounds) star)))
+    (when (consp low)
+      (setq low (1+ (first low))))
+    (when (consp high)
+      (setq high (1- (first high))))
+    (cond
+      ((or (eq low star) (eq high star))	'T)
+      ((> low high)				nil)
+      ((and (>= low 0) (<= high 1))		'BIT)
+      (t					'T))))
 
 (DEFCONSTANT ARRAY-DIMENSION-LIMIT (/ MOST-POSITIVE-FIXNUM 10))
 (DEFCONSTANT ARRAY-RANK-LIMIT 100) ;(/ MOST-POSITIVE-FIXNUM 10))
@@ -387,6 +607,8 @@
   (vector-and-typep object 'SIMPLE-VECTOR))
 
 (defun SVREF (vector index)
+  (when (< index 0)
+    (invalid-index index (1- (length vector))))
   (aref vector (1+ index)))
 
 (DEFINE-SETF-EXPANDER SVREF (vector index)
@@ -400,158 +622,158 @@
 	       `(SVREF ,vtemp ,itemp))))
 
 (defun SET-SVREF (object vector index)
+  (when (< index 0)
+    (invalid-index index (1- (length vector))))
   (aset vector (1+ index) object))
 
 (defun VECTOR (&rest objects)
-  (let ((vector (make-simple-vector (length objects) nil))
-	(i 0))
-    (dolist (obj objects vector)
-      (aset vector (incf i) obj))))
+  (apply #'vector 'SIMPLE-VECTOR objects))
 
 (defun VECTOR-POP (vector)
-  (unless (and (VECTORP vector)
-	       (ARRAY-HAS-FILL-POINTER-P vector)
-	       (plusp (FILL-POINTER vector)))
-    (error "error"))
-  (aref (vector-storage vector) (decf (vector-fp vector))))
+  (check-has-fill-pointer vector)
+  (when (zerop (vector-fp vector))
+    (ERROR "VECTOR-POP: the fill pointer of ~S is zero." vector))
+  (ROW-MAJOR-AREF vector (decf (vector-fp vector))))
 
 (defun VECTOR-PUSH (object vector)
-  (unless (and (VECTORP vector) (ARRAY-HAS-FILL-POINTER-P vector))
-    (error "error"))
-  (let ((ptr (FILL-POINTER vector))
-	(storage (vector-storage vector)))
-    (unless (eq ptr (vector-size vector))
-      (aset storage ptr (ecase (aref vector 0)
-			  (BIT-VECTOR	(if object 1 0))
-			  (STRING	(CHAR-CODE object))
-			  (VECTOR	object)))
-      (setf (vector-fp vector) (1+ ptr)))))
+  (check-has-fill-pointer vector)
+  (let ((index (vector-fp vector)))
+    (unless (eql index (vector-size vector))
+      (header-aset vector index object)
+      (setf (vector-fp vector) (1+ index))
+      index)))
 
 (defun VECTOR-PUSH-EXTEND (object vector &optional extension)
-  (unless (and (VECTORP vector) (ARRAY-HAS-FILL-POINTER-P vector))
-    (type-error vector '(AND VECTOR (NOT SIMPLE-VECTOR))))
-  (let ((storage (vector-storage vector))
-	(len (vector-size vector))
-	(ptr (FILL-POINTER vector)))
-    (when (eq ptr len)
-      (let ((new-storage (make-vector (+ len (or extension len)) nil)))
-	(dotimes (i len)
-	  (aset new-storage i (aref storage i)))
-	(setf (vector-storage vector) (setq storage new-storage))))
-    (aset storage ptr (ecase (aref vector 0)
-			(BIT-VECTOR	(if object 1 0))
-			(STRING		(CHAR-CODE object))
-			(VECTOR		object)))
-    (setf (vector-fp vector) (1+ ptr))))
+  (check-has-fill-pointer vector)
+  (let ((index (vector-fp vector))
+	(size (vector-size vector)))
+    (when (eql index size)
+      (extend-vector vector (+ size (max size (or extension 1)))))
+    (header-aset vector index object)
+    (setf (vector-fp vector) (1+ index))
+    index))
+
+(defun extend-vector (vector size)
+  (let* ((type (header-element-type vector))
+	 (old (vector-storage vector))
+	 (length (vector-size vector))
+	 (new (make-array-storage type size nil)))
+    (if (vector-offset vector)
+	(dotimes (i length)
+	  (storage-set type new i (header-aref vector i)))
+	(if (stringp old)
+	    (setq new (concat old (make-string (- size length) 0)))
+	    (dotimes (i length)
+	      (aset new i (aref old i)))))
+    (setf (vector-storage vector) new
+	  (vector-offset vector) nil
+	  (vector-size vector) size)))
 
 (defun VECTORP (object)
   (or (stringp object)
       (bit-vector-p object)
       (and (vectorp object)
+	   (> (length object) 0)
 	   (case (aref object 0)
-	     ((STRING BIT-VECTOR VECTOR SIMPLE-VECTOR) T)))))
+	     ((SIMPLE-VECTOR VECTOR STRING BIT-VECTOR nil-vector) T)))))
 
 (defun BIT (array &rest subscripts)
-  (cond
-    ((SIMPLE-BIT-VECTOR-P array)
-     (bref array (just-one subscripts)))
-    ((BIT-VECTOR-P array)
-     (bref (array-storage array) (just-one subscripts)))
-    ((vector-and-typep array 'bit-array)
-     (bref (array-storage array) (apply #'ARRAY-ROW-MAJOR-INDEX subscripts)))
-    (t
-     (type-error array '(ARRAY ,star BIT)))))
+  (unless (bit-array-p array)
+    (type-error array '(ARRAY BIT)))
+  (apply #'AREF array subscripts))
 
+(defun set-bit (array &rest subscripts-and-bit)
+  (unless (bit-array-p array)
+    (type-error array '(ARRAY BIT)))
+  (apply #'ASET (car (last subscripts-and-bit)) array
+	 (butlast subscripts-and-bit)))
 
 (DEFSETF BIT set-bit)
 
-(defun set-bit (array index bit)
-  (cond
-    ((SIMPLE-BIT-VECTOR-P array)
-     (setf (SBIT array index) bit))
-    ((BIT-VECTOR-P array)
-     (setf (SBIT (array-storage array) index) bit))
-    ((vector-and-typep array 'bit-array)
-     (setf (SBIT (array-storage array) index) bit))
-    (t
-     (type-error array '(ARRAY ,star BIT)))))
+(defun SBIT (array &rest subscripts)
+  (apply #'BIT array subscripts))
 
-(defun SBIT (array index)
-  (bref array index))
-
-(defsetf SBIT set-sbit)
-
-(DEFSETF SBIT set-sbit)
-
-(defun set-sbit (array index bit)
-  (setf (bref array index) bit))
+(DEFSETF SBIT set-bit)
 
 (defun bit-array-p (object)
   (or (bit-vector-p object)
+      (vector-and-typep object 'BIT-VECTOR)
       (vector-and-typep object 'bit-array)))
 
-(defun default-result (array result)
-  (cond
-    ((bit-array-p result)	result)
-    ((eq result T)		array)
-    (t				(if (BIT-VECTOR-P array)
-				    (make-bit-vector (LENGTH array) 0)
-				    (vector 'bit-array
-					    (ARRAY-DIMENSIONS array)
-					    (make-bit-vector
-					     (ARRAY-TOTAL-SIZE array) 0))))))
+(defun bit-storage (array)
+  "A bool-vector with the elements of ARRAY.  It may be ARRAY's own."
+  (unless (bit-array-p array)
+    (type-error array '(ARRAY BIT)))
+  (or (array-own-storage array)
+      (let* ((size (ARRAY-TOTAL-SIZE array))
+	     (bits (make-bit-vector size 0)))
+	(dotimes (i size)
+	  (setf (bref bits i) (header-aref array i)))
+	bits)))
+
+(defun bit-operation (function array1 array2 result)
+  "Apply FUNCTION, which maps two bool-vectors to a new one, to the elements
+of ARRAY1 and ARRAY2.  Deliver the result as the BIT- functions do."
+  (let ((bits (funcall function (bit-storage array1) (bit-storage array2)))
+	(dims (ARRAY-DIMENSIONS array1)))
+    (unless (equal dims (ARRAY-DIMENSIONS array2))
+      (ERROR "~S and ~S have different dimensions." array1 array2))
+    (when (eq result T)
+      (setq result array1))
+    (cond
+      (result
+       (unless (bit-array-p result)
+	 (type-error result '(ARRAY BIT)))
+       (unless (equal dims (ARRAY-DIMENSIONS result))
+	 (ERROR "~S and ~S have different dimensions." array1 result))
+       (dotimes (i (length bits) result)
+	 (set-row-major-aref result i (bref bits i))))
+      ((and dims (null (rest dims)))
+       bits)
+      (t
+       (vector 'bit-array dims bits nil nil nil)))))
 
 (defun BIT-AND (array1 array2 &optional result)
-  (let ((result (default-result array1 result))
-	(storage1 (if (bit-vector-p array1) array1 (array-storage array1)))
-	(storage2 (if (bit-vector-p array2) array2 (array-storage array2))))
-    (dotimes (i (ARRAY-TOTAL-SIZE result))
-      (aset result i (and (aref storage1 i) (aref storage2 i))))))
+  (bit-operation #'bool-vector-intersection array1 array2 result))
 
 (defun BIT-ANDC1 (array1 array2 &optional result)
-  (BIT-AND (BIT-NOT array1) array2 result))
+  (bit-operation (lambda (x y) (bool-vector-set-difference y x))
+		 array1 array2 result))
 
 (defun BIT-ANDC2 (array1 array2 &optional result)
-  (BIT-AND (BIT-NOT array1) array2 result))
+  (bit-operation #'bool-vector-set-difference array1 array2 result))
 
 (defun BIT-EQV (array1 array2 &optional result)
-  (BIT-NOT (BIT-XOR array1 array2 result)))
+  (bit-operation (lambda (x y)
+		   (bool-vector-not (bool-vector-exclusive-or x y)))
+		 array1 array2 result))
 
 (defun BIT-IOR (array1 array2 &optional result)
-  (let ((result (default-result array1 result))
-	(storage1 (if (bit-vector-p array1) array1 (array-storage array1)))
-	(storage2 (if (bit-vector-p array2) array2 (array-storage array2))))
-    (dotimes (i (ARRAY-TOTAL-SIZE result))
-      (aset result i (or (aref storage1 i) (aref storage2 i))))))
+  (bit-operation #'bool-vector-union array1 array2 result))
 
 (defun BIT-NAND (array1 array2 &optional result)
-  (BIT-NOT (BIT-AND array1 array2 result)))
+  (bit-operation (lambda (x y)
+		   (bool-vector-not (bool-vector-intersection x y)))
+		 array1 array2 result))
 
 (defun BIT-NOR (array1 array2 &optional result)
-  (BIT-NOT (BIT-IOR array1 array2 result)))
+  (bit-operation (lambda (x y)
+		   (bool-vector-not (bool-vector-union x y)))
+		 array1 array2 result))
 
 (defun BIT-ORC1 (array1 array2 &optional result)
-  (BIT-IOR (BIT-NOT array1) array2 result))
+  (bit-operation (lambda (x y) (bool-vector-union (bool-vector-not x) y))
+		 array1 array2 result))
 
 (defun BIT-ORC2 (array1 array2 &optional result)
-  (BIT-IOR array1 (BIT-NOT array2) result))
-
-(defun binary-xor (x y)
-  (and (or x y)
-       (not (and x y))))
+  (bit-operation (lambda (x y) (bool-vector-union x (bool-vector-not y)))
+		 array1 array2 result))
 
 (defun BIT-XOR (array1 array2 &optional result)
-  (let ((result (default-result array1 result))
-	(storage1 (if (bit-vector-p array1) array1 (array-storage array1)))
-	(storage2 (if (bit-vector-p array2) array2 (array-storage array2))))
-    (dotimes (i (ARRAY-TOTAL-SIZE result))
-      (aset result i (binary-xor (aref storage1 i) (aref storage2 i))))))
+  (bit-operation #'bool-vector-exclusive-or array1 array2 result))
 
 (defun BIT-NOT (array &optional result)
-  (let ((result (default-result array result))
-	(storage (if (bit-vector-p array) array (array-storage array))))
-    (dotimes (i (ARRAY-TOTAL-SIZE array))
-      (aset result i (not (aref storage i))))))
+  (bit-operation (lambda (x y) (bool-vector-not x)) array array result))
 
 (defun BIT-VECTOR-P (object)
   (or (bit-vector-p object)

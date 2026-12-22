@@ -13,17 +13,8 @@
      (copy-list sequence))
     ((or (stringp sequence) (bit-vector-p sequence) (SIMPLE-VECTOR-P sequence))
      (copy-sequence sequence))
-    ((vector-and-typep sequence 'VECTOR)
-     (let ((storage (vector-storage sequence))
-	   (vector (make-vector
-		    (1+ (or (FILL-POINTER sequence) (LENGTH sequence)))
-		    'SIMPLE-VECTOR)))
-       (do ((i 1 (1+ i)))
-	   ((= i (length vector)))
-	 (aset vector i (aref storage (1- i))))
-       vector))
     ((VECTORP sequence)
-     (subseq (vector-storage sequence) 0 (FILL-POINTER sequence)))
+     (SUBSEQ sequence 0))
     (t
      (type-error sequence 'SEQUENCE))))
 
@@ -81,10 +72,8 @@
   (unless end
     (setq end (LENGTH seq)))
   (cond
-    ((SIMPLE-STRING-P seq)
+    ((stringp seq)
      (substring seq start end))
-    ((STRINGP seq)
-     (substring (vector-storage seq) start end))
     ((listp seq)
      (if (eq start end)
 	 nil
@@ -93,26 +82,22 @@
 	   (when last
 	     (setcdr last nil))
 	   new)))
+    ((SIMPLE-VECTOR-P seq)
+     (let ((new (make-vector (1+ (- end start)) 'SIMPLE-VECTOR)))
+       (do ((i 1 (1+ i))
+	    (j (1+ start) (1+ j)))
+	   ((> j end) new)
+	 (aset new i (aref seq j)))))
     ((VECTORP seq)
-     (let ((len (- end start))
-	   (i0 0))
-       (when (eq (aref seq 0) 'SIMPLE-VECTOR)
-	 (incf i0)
-	 (incf len)
-	 (incf start))
-       (let ((new (if (BIT-VECTOR-P seq)
-		      (make-bit-vector len 0)
-		      (make-vector len 'SIMPLE-VECTOR)))
-	     (storage (if (or (bit-vector-p seq)
-			      (stringp seq)
-			      (SIMPLE-VECTOR-P seq))
-			  seq
-			  (vector-storage seq))))
-	 (do ((i i0 (1+ i))
-	      (j start (1+ j)))
-	     ((eq i len))
-	   (aset new i (aref storage j)))
-	 new)))
+     (let ((storage (array-own-storage seq)))
+       (if (stringp storage)
+	   (substring storage start end)
+	   (let ((new (MAKE-ARRAY (- end start) (kw ELEMENT-TYPE)
+				  (ARRAY-ELEMENT-TYPE seq))))
+	     (do ((i 0 (1+ i))
+		  (j start (1+ j)))
+		 ((eq j end) new)
+	       (set-row-major-aref new i (ROW-MAJOR-AREF seq j)))))))
     (t
      (type-error seq 'SEQUENCE))))
 
@@ -120,6 +105,12 @@
   `(PROGN
      (REPLACE ,seq1 ,seq2 ,(kw START1) ,start ,(kw END1) ,end)
      ,seq2))
+
+(defun list-to-bit-vector (list)
+  (let ((vector (make-bit-vector (length list) 0))
+	(i -1))
+    (dolist (bit list vector)
+      (setf (bref vector (incf i)) bit))))
 
 (defun* MAP (type fn &rest sequences)
   (let ((len (apply #'min (mapcar #'LENGTH sequences)))
@@ -138,7 +129,7 @@
 		   ""
 		   (apply #'string (mapcar #'CHAR-CODE result))))
 	      (BIT-VECTOR
-	       (apply #'make-bit-vector result))
+	       (list-to-bit-vector result))
 	      (VECTOR
 	       (apply #'vector 'SIMPLE-VECTOR result))
 	      (SEQUENCE
@@ -488,7 +479,7 @@
 	   (aset string (incf i) (CHAR-CODE x))))
        string))
     (BIT-VECTOR
-     (let ((vector (vector (reduce #'+ (mapcar #'LENGTH sequences)) 0))
+     (let ((vector (make-bit-vector (reduce #'+ (mapcar #'LENGTH sequences)) 0))
 	   (i -1))
        (dolist (seq sequences)
 	 (dosequence (x seq)

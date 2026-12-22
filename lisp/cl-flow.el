@@ -388,8 +388,6 @@ KEYS is t if any key is allowed."
               (equal x y))
              ((and (integerp x) (integerp y))
               (= x y))
-             ((and (bignump x) (bignump y))
-              (and (eq (length x) (length y)) (every #'eq x y)))
              ((and (ratiop x) (ratiop y))
               (and (EQL (NUMERATOR x) (NUMERATOR y))
                    (EQL (DENOMINATOR x) (DENOMINATOR y))))

@@ -78,7 +78,9 @@
   (and (COMPLEXP object)
        (star-or
 	type
-	(unless (cl:values (SUBTYPEP type 'REAL))
+	(unless (or (memq type '(REAL FLOAT SHORT-FLOAT SINGLE-FLOAT DOUBLE-FLOAT
+				 LONG-FLOAT RATIONAL INTEGER))
+		    (cl:values (SUBTYPEP type 'REAL)))
 	  (ERROR "(COMPLEX ~S) is not a valid type specifier." type))
 	'T)))
 
@@ -138,9 +140,7 @@
   (cl:values (FUNCALL fn object)))
 
 (define-typep (object (SIMPLE-ARRAY &optional (type star) (dims star)) env)
-  (and (or (bit-vector-p object)
-	   (stringp object)
-	   (SIMPLE-VECTOR-P object))
+  (and (simple-array-p object)
        (TYPEP object (list 'ARRAY type dims) env)))
 
 (define-typep (object (SINGLE-FLOAT &optional (low star) (high star)) env)
@@ -161,7 +161,11 @@
 
 
 
+;;; Expanding the type or calling a predicate may leave more values.
 (defun TYPEP (object type &optional env)
+  (cl:values (if (typep-1 object type env) 'T nil)))
+
+(defun typep-1 (object type env)
   (setq type (expand-type type env))
   (cond
     ((consp type)

@@ -1024,30 +1024,29 @@ whole form, if compiler macros should see it."
 
 ;;; Arithmetic
 
-;;; Emacs integers are exact, so two of them need no generic function.
-(defmacro integer-operation (host generic x y)
+;;; Ratios and complex numbers are vectors.  For all other numbers the host
+;;; operators do the right thing, so only the vectors need a generic function.
+(defmacro host-number-operation (host generic x y)
   (let ((a (make-symbol "a"))
 	(b (make-symbol "b")))
     `(let* ((,a ,x) (,b ,y))
-       (if (and (integerp ,a) (integerp ,b))
+       (if (and (numberp ,a) (numberp ,b))
 	   (,host ,a ,b)
 	 (,generic ,a ,b)))))
 
 (defun compile-operation (host generic args env)
   (let ((code (compile-forms args env)))
     (cond
-      (native-bignum-arithmetic-p
-       (if (integerp (second code))
-	   (if (symbolp (first code))
-	       `(if (integerp ,(first code)) (,host ,@code) (,generic ,@code))
-	     (let ((a (new-register)))
-	       `(let ((,a ,(first code)))
-		  (if (integerp ,a)
-		      (,host ,a ,(second code))
-		    (,generic ,a ,(second code))))))
-	 `(integer-operation ,host ,generic ,@code)))
+      ((not (numberp (second code)))
+       `(host-number-operation ,host ,generic ,@code))
+      ((symbolp (first code))
+       `(if (numberp ,(first code)) (,host ,@code) (,generic ,@code)))
       (t
-       `(,generic ,@code)))))
+       (let ((a (new-register)))
+	 `(let ((,a ,(first code)))
+	    (if (numberp ,a)
+		(,host ,a ,(second code))
+	      (,generic ,a ,(second code)))))))))
 
 (defmacro define-arithmetic-compiler (operator host generic)
   `(define-values-compiler ,operator (&rest args) env

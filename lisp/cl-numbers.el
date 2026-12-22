@@ -1,4 +1,4 @@
-;;;; -*- mode: emacs-lisp; lexical-binding: nil -*-
+;;;; -*- mode: emacs-lisp; lexical-binding: t -*-
 ;;;
 ;;; Copyright (C) 2003, 2004 Lars Brinkhoff.
 ;;; This file implements operators in chapter 12, Numbers.
@@ -24,632 +24,562 @@
 
 (define-storage-layout complex (real imag))
 
-(define-storage-layout random-state (x))
+(define-storage-layout random-state (s1 s2))
+
+;;; Integers of any size and floats are represented by Emacs Lisp integers
+;;; and floats, for which Emacs Lisp arithmetic has the right semantics.
+;;; Only ratios and complex numbers need more.
+
+;;; Emacs refuses to make integers with more than 65536 bits by default.
+(setq integer-width (max integer-width (ash 1 24)))
+
+(defmacro truth (form)
+  "Turn an Emacs Lisp boolean into a Common Lisp one."
+  `(if ,form 'T nil))
+
+(defun check-number (object)
+  (unless (NUMBERP object)
+    (type-error object 'NUMBER)))
+
+(defun check-real (object)
+  (unless (REALP object)
+    (type-error object 'REAL)))
+
+(defun check-rational (object)
+  (unless (RATIONALP object)
+    (type-error object 'RATIONAL)))
+
+(defun check-integer (object)
+  (unless (integerp object)
+    (type-error object 'INTEGER)))
+
+(defun check-float (object)
+  (unless (floatp object)
+    (type-error object 'FLOAT)))
+
+(defun arithmetic-error (condition operation &rest operands)
+  (ERROR condition (kw OPERATION) operation (kw OPERANDS) operands))
+
+(defun float-finite-p (float)
+  (and (< float 1.0e+INF) (> float -1.0e+INF)))
+
+(defun compare-ratios (function x y)
+  "Call FUNCTION, an Emacs Lisp comparison, with two numbers that compare
+like the reals X and Y."
+  (check-real x)
+  (check-real y)
+  (cond
+    ;; Any finite number compares alike with an infinity or a NaN.
+    ((and (floatp x) (not (float-finite-p x)))
+     (funcall function x 0))
+    ((and (floatp y) (not (float-finite-p y)))
+     (funcall function 0 y))
+    (t
+     (let ((x (RATIONAL x))
+	   (y (RATIONAL y)))
+       (funcall function
+		(* (NUMERATOR x) (DENOMINATOR y))
+		(* (NUMERATOR y) (DENOMINATOR x)))))))
 
 (defun cl:= (number &rest numbers)
-  (every (lambda (n) (binary= number n)) numbers))
+  (check-number number)
+  (truth (every (lambda (n) (binary= number n)) numbers)))
 
 (defun binary= (num1 num2)
-  ;; TODO: This doesn't work for all possible pairs of numbers.
   (cond
-    ((and (or (integerp num1) (floatp num1))
-	  (or (integerp num2) (floatp num2)))
-     (= num1 num2))
+    ((and (numberp num1) (numberp num2))
+     (truth (= num1 num2)))
     ((or (COMPLEXP num1) (COMPLEXP num2))
+     (check-number num1)
+     (check-number num2)
      (and (binary= (REALPART num1) (REALPART num2))
 	  (binary= (IMAGPART num1) (IMAGPART num2))))
-    ((or (ratiop num1) (ratiop num2))
-     (and (binary= (NUMERATOR num1) (NUMERATOR num2))
-	  (binary= (DENOMINATOR num1) (DENOMINATOR num2))))
-    ((and (bignump num1) (bignump num2))
-     (and (= (length num1) (length num2))
-	  (every #'eql num1 num2)))
-    ((and (NUMBERP num1) (NUMBERP num2))
-     nil)
     (t
-     (unless (NUMBERP num1)
-       (type-error num1 'NUMBER))
-     (type-error num2 'NUMBER))))
+     (check-number num1)
+     (check-number num2)
+     (truth (compare-ratios #'= num1 num2)))))
 
 (defun cl:/= (number &rest numbers)
-  (if (null numbers)
-      T
-      (and (not (some (lambda (num) (binary= number num)) numbers))
-	   (apply #'cl:/= (first numbers) (rest numbers)))))
+  (check-number number)
+  (let ((result 'T))
+    (while (and numbers result)
+      (when (some (lambda (num) (binary= number num)) numbers)
+	(setq result nil))
+      (setq number (pop numbers)))
+    result))
+
+(defun monotonic-p (function number numbers)
+  "Whether the binary comparison FUNCTION holds between all neighbours."
+  (check-real number)
+  (while (and numbers (funcall function number (first numbers)))
+    (setq number (pop numbers)))
+  (null numbers))
 
 (defun cl:< (number &rest numbers)
-  (if (null numbers)
-      T
-      (and (binary< number (first numbers))
-	   (apply #'cl:< (first numbers) (rest numbers)))))
+  (truth (monotonic-p #'binary< number numbers)))
 
 (defun binary< (num1 num2)
-  (cond
-    ((and (or (integerp num1) (floatp num1))
-	  (or (integerp num2) (floatp num2)))
-     (< num1 num2))
-    ((and (or (ratiop num1) (ratiop num2))
-          (RATIONALP num1) (RATIONALP num2))
-     (binary< (binary* (NUMERATOR num1) (DENOMINATOR num2))
-              (binary* (NUMERATOR num2) (DENOMINATOR num1))))
-    ((or (ratiop num1) (ratiop num2))
-     ;; TODO
-     (< (/ (FLOAT (NUMERATOR num1)) (FLOAT (DENOMINATOR num1)))
-	(/ (FLOAT (NUMERATOR num2)) (FLOAT (DENOMINATOR num2)))))
-    ((or (bignump num1) (bignump num2))
-     (MINUSP (binary- num1 num2)))
-    (t
-     (unless (REALP num1)
-       (type-error num1 'REAL))
-     (type-error num2 'REAL))))
+  (if (and (numberp num1) (numberp num2))
+      (truth (< num1 num2))
+      (truth (compare-ratios #'< num1 num2))))
 
 (defun cl:> (number &rest numbers)
-  (if (null numbers)
-      T
-      (and (binary< (first numbers) number)
-	   (apply #'cl:> (first numbers) (rest numbers)))))
+  (truth (monotonic-p (lambda (x y) (binary< y x)) number numbers)))
 
 (defun cl:<= (number &rest numbers)
-  (if (null numbers)
-      T
-      (and (binary<= number (first numbers))
-	   (apply #'cl:<= (first numbers) (rest numbers)))))
+  (truth (monotonic-p #'binary<= number numbers)))
 
 (defun binary<= (num1 num2)
-  (cond
-    ((and (or (integerp num1) (floatp num1))
-	  (or (integerp num2) (floatp num2)))
-     (<= num1 num2))
-    ((and (or (ratiop num1) (ratiop num2))
-          (RATIONALP num1) (RATIONALP num2))
-     (binary<= (binary* (NUMERATOR num1) (DENOMINATOR num2))
-               (binary* (NUMERATOR num2) (DENOMINATOR num1))))
-    ((or (ratiop num1) (ratiop num2))
-     ;; TODO
-     (<= (/ (FLOAT (NUMERATOR num1)) (FLOAT (DENOMINATOR num1)))
-	 (/ (FLOAT (NUMERATOR num2)) (FLOAT (DENOMINATOR num2)))))
-    ((or (bignump num1) (bignump num2))
-     (let ((diff (binary- num1 num2)))
-       (or (MINUSP diff) (ZEROP diff))))
-    (t
-     (unless (REALP num1)
-       (type-error num1 'REAL))
-     (type-error num2 'REAL))))
+  (if (and (numberp num1) (numberp num2))
+      (truth (<= num1 num2))
+      (truth (compare-ratios #'<= num1 num2))))
 
 (defun cl:>= (number &rest numbers)
-  (if (null numbers)
-      t
-      (and (binary<= (first numbers) number)
-	   (apply #'cl:>= (first numbers) (rest numbers)))))
+  (truth (monotonic-p (lambda (x y) (binary<= y x)) number numbers)))
 
-(defun MAX (&rest numbers)
-  (if (null numbers)
-      (error "")
-      (reduce (lambda (num1 num2) (if (cl:>= num1 num2) num1 num2)) numbers)))
+(defun MAX (number &rest numbers)
+  (check-real number)
+  (dolist (num numbers number)
+    (when (binary< number num)
+      (setq number num))))
 
-(defun MIN (&rest numbers)
-  (if (null numbers)
-      (error "")
-      (reduce (lambda (num1 num2) (if (cl:<= num1 num2) num1 num2)) numbers)))
+(defun MIN (number &rest numbers)
+  (check-real number)
+  (dolist (num numbers number)
+    (when (binary< num number)
+      (setq number num))))
 
 (defun MINUSP (num)
   (cond
-    ((or (integerp num) (floatp num))
-     (if (minusp num) T nil))
-    ((bignump num)
-     (if (minusp (aref num (1- (length num)))) T nil))
-    ((ratiop num)
-     (MINUSP (NUMERATOR num)))
+    ((numberp num)
+     (truth (< num 0)))
     (t
-     (type-error num 'REAL))))
+     (check-real num)
+     (truth (< (ratio-num num) 0)))))
 
 (defun PLUSP (num)
   (cond
-    ((or (integerp num) (floatp num))
-     (if (plusp num) T nil))
-    ((bignump num)
-     (if (>= (aref num (1- (length num))) 0) T nil))
-    ((ratiop num)
-     (PLUSP (NUMERATOR num)))
+    ((numberp num)
+     (truth (> num 0)))
     (t
-     (type-error num 'REAL))))
+     (check-real num)
+     (truth (> (ratio-num num) 0)))))
 
 (defun ZEROP (num)
   (cond
-    ((or (integerp num) (floatp num))
-     (if (zerop num) T nil))
-    ((ratiop num)
-     (ZEROP (NUMERATOR num)))
+    ((numberp num)
+     (truth (= num 0)))
     ((COMPLEXP num)
      (and (ZEROP (REALPART num)) (ZEROP (IMAGPART num))))
-    ((bignump num)
-     nil)
     (t
-     (type-error num 'NUMBER))))
+     (check-number num)
+     nil)))
 
-(defconst fixnum-bits (1+ (round (log most-positive-fixnum 2))))
+(defun scale-integer (integer exponent)
+  "The float nearest to INTEGER * 2^EXPONENT."
+  (if (minusp exponent)
+      (ratio-float integer (ash 1 (- exponent)))
+      (FLOAT (ash integer exponent))))
 
-(defconst native-bignum-arithmetic-p
-  (ignore-errors (> (1+ most-positive-fixnum) most-positive-fixnum)))
+(defun float-parts (float)
+  "A cons of integers N and E so that the absolute value of FLOAT is N * 2^E."
+  (unless (float-finite-p float)
+    (arithmetic-error 'FLOATING-POINT-INVALID-OPERATION 'RATIONAL float))
+  (if (= float 0)
+      (cons 0 0)
+      (let ((exponent (max -1074 (- (cdr (frexp float)) 53))))
+	(cons (truncate (ldexp (abs float) (- exponent))) exponent))))
 
-(defun integer-truncate (x y)
+(defun signed-float-parts (float)
+  (let ((parts (float-parts float)))
+    (when (< float 0)
+      (setcar parts (- (car parts))))
+    parts))
+
+(defun divide (function number divisor)
+  "Return the quotient, rounded to an integer by FUNCTION, and the remainder.
+FUNCTION is an Emacs Lisp function like `floor'."
   (cond
-    ((and (integerp x) (integerp y))
-     (if (and (not native-bignum-arithmetic-p)
-              (eql x MOST-NEGATIVE-FIXNUM) (eql y -1))
-	 (cl:values (vector 'BIGNUM MOST-NEGATIVE-FIXNUM 0) nil)
-	 (cl:values (/ x y) (not (zerop (% x y))))))
-    ((and (INTEGERP x) (INTEGERP y))
-     (let ((sign 1)
-	   (q 0)
-	   (r 0)
-	   (i (1- (if (integerp x) fixnum-bits (* fixnum-bits (1- (length x)))))))
-       (when (MINUSP x)
-	 (setq x (cl:- x) sign -1))
-       (when (MINUSP y)
-	 (setq y (cl:- y) sign (- sign)))
-       (while (>= i 0)
-;	 (print (format "x=%s y=%s q=%s r=%s" x y q r))
-	 (setq r (ASH r 1))
-	 (when (LOGBITP i x)
-	   (setq r (LOGIOR r 1)))
-	 (setq q (ASH q 1))
-	 (when (cl:>= r y)
-	   (setq q (LOGIOR q 1))
-	   (setq r (binary- r y)))
-	 (decf i))
-       (cl:values (binary* sign q) (not (ZEROP r)))))
+    ((and (integerp number) (integerp divisor))
+     (when (eq divisor 0)
+       (arithmetic-error 'DIVISION-BY-ZERO '/ number divisor))
+     (let ((quotient (funcall function number divisor)))
+       (cl:values quotient (- number (* quotient divisor)))))
+    ((and (floatp number) (or (eq divisor 1) (eql divisor 1.0)))
+     (unless (float-finite-p number)
+       (arithmetic-error 'FLOATING-POINT-INVALID-OPERATION '/ number divisor))
+     (let ((quotient (funcall function number)))
+       (cl:values quotient (- number quotient))))
+    ((or (floatp number) (floatp divisor))
+     (setq number (FLOAT number)
+	   divisor (FLOAT divisor))
+     (when (= divisor 0)
+       (arithmetic-error 'DIVISION-BY-ZERO '/ number divisor))
+     ;; Work on integers, so that the result is exact however large the
+     ;; quotient is.
+     (let* ((n (signed-float-parts number))
+	    (d (signed-float-parts divisor))
+	    (exponent (min (cdr n) (cdr d)))
+	    (n (ash (car n) (- (cdr n) exponent)))
+	    (d (ash (car d) (- (cdr d) exponent)))
+	    (quotient (funcall function n d)))
+       (cl:values quotient
+		  (scale-integer (- n (* quotient d)) exponent))))
     (t
-     (unless (INTEGERP x)
-       (type-error x 'INTEGER))
-     (type-error y 'INTEGER))))
+     (check-real number)
+     (check-real divisor)
+     (when (eq divisor 0)
+       (arithmetic-error 'DIVISION-BY-ZERO '/ number divisor))
+     (let ((quotient (funcall function
+			      (* (NUMERATOR number) (DENOMINATOR divisor))
+			      (* (DENOMINATOR number) (NUMERATOR divisor)))))
+       (cl:values quotient
+		  (binary- number (binary* quotient divisor)))))))
 
-(defconst two^fixnum-bits
-    (* 2 (1+ (float most-positive-fixnum))))
-
-(defun floor-to-bignum (float)
-  (let ((list nil))
-    (while (or (>= float 1.0) (<= float -1.0))
-      (let ((residue (mod float two^fixnum-bits)))
-	(push (truncate (if (> residue most-positive-fixnum)
-			    (- residue two^fixnum-bits)
-			    residue))
-	      list))
-      (setq float (/ float two^fixnum-bits)))
-    (canonical-bignum (nreverse list))))
-
-(cl:defun FLOOR (number &OPTIONAL (divisor 1))
-  (let (quotient remainder)
-    (cond
-      ((or (floatp number) (floatp divisor))
-       (setq number (FLOAT number)
-	     divisor (FLOAT divisor)
-	     quotient
-	     (condition-case condition
-		 (floor number divisor)
-	       (range-error (floor-to-bignum (/ number divisor))))))
-      ((or (ratiop number) (ratiop divisor))
-       (MULTIPLE-VALUE-SETQ (quotient remainder)
-	 (integer-truncate
-	  (binary* (NUMERATOR number) (DENOMINATOR divisor))
-	  (binary* (DENOMINATOR number) (NUMERATOR divisor)))))
-      ((and (INTEGERP number) (INTEGERP divisor))
-       (MULTIPLE-VALUE-SETQ (quotient remainder)
-	 (integer-truncate number divisor)))
-      (t
-       (unless (REALP number)
-	 (type-error number 'REAL))
-       (type-error divisor 'REAL)))
-    (when (and remainder (or (MINUSP quotient)
-			     (and (ZEROP quotient) (MINUSP number))))
-      (setq quotient (binary- quotient 1)))
-    (cl:values quotient (binary- number (binary* quotient divisor)))))
-
-(cl:defun FFLOOR (number &OPTIONAL (divisor 1))
-  (MULTIPLE-VALUE-BIND (quotient remainder) (FLOOR number divisor)
+(defun divide-to-float (function number divisor)
+  (MULTIPLE-VALUE-BIND (quotient remainder) (divide function number divisor)
     (cl:values (FLOAT quotient) remainder)))
 
-(defun ceiling-to-bignum (float)
-  (cl:- (floor-to-bignum (- float))))
+(defun FLOOR (number &optional divisor)
+  (divide #'floor number (or divisor 1)))
 
-(cl:defun CEILING (number &OPTIONAL (divisor 1))
-  (let (quotient remainder)
-    (cond
-      ((or (floatp number) (floatp divisor))
-       (setq number (FLOAT number)
-	     divisor (FLOAT divisor)
-	     quotient
-	     (condition-case condition
-		 (ceiling number divisor)
-	       (range-error (ceiling-to-bignum (/ number divisor))))))
-      ((or (ratiop number) (ratiop divisor))
-       (MULTIPLE-VALUE-SETQ (quotient remainder)
-	 (integer-truncate
-	  (binary* (NUMERATOR number) (DENOMINATOR divisor))
-	  (binary* (DENOMINATOR number) (NUMERATOR divisor)))))
-      ((and (INTEGERP number) (INTEGERP divisor))
-       (MULTIPLE-VALUE-SETQ (quotient remainder)
-	 (integer-truncate number divisor)))
-      (t
-       (unless (REALP number)
-	 (type-error number 'REAL))
-       (type-error divisor 'REAL)))
-    (when (and remainder (or (PLUSP quotient)
-			     (and (ZEROP quotient) (PLUSP number))))
-      (setq quotient (binary+ quotient 1)))
-    (cl:values quotient (binary- number (binary* quotient divisor)))))
+(defun FFLOOR (number &optional divisor)
+  (divide-to-float #'floor number (or divisor 1)))
 
-(cl:defun FCEILING (number &OPTIONAL (divisor 1))
-  (MULTIPLE-VALUE-BIND (quotient remainder) (CEILING number divisor)
-    (cl:values (FLOAT quotient) remainder)))
+(defun CEILING (number &optional divisor)
+  (divide #'ceiling number (or divisor 1)))
 
-(defun truncate-to-bignum (float)
-  (if (minusp float)
-      (ceiling-to-bignum float)
-      (floor-to-bignum float)))
+(defun FCEILING (number &optional divisor)
+  (divide-to-float #'ceiling number (or divisor 1)))
 
-(condition-case c
-    (progn
-      (truncate 1 2)
-      (defmacro trunc2 (num div) `(truncate ,num ,div)))
-  (wrong-number-of-arguments
-   (defmacro trunc2 (num div) `(truncate (/ ,num ,div)))))
+(defun TRUNCATE (number &optional divisor)
+  (divide #'truncate number (or divisor 1)))
 
-(cl:defun TRUNCATE (number &OPTIONAL (divisor 1))
-  (let (quotient)
-    (cond
-      ((or (floatp number) (floatp divisor))
-       (setq number (FLOAT number)
-	     divisor (FLOAT divisor)
-	     quotient
-	     (condition-case c
-		 (trunc2 number divisor)
-	       (range-error (truncate-to-bignum (/ number divisor))))))
-      ((or (ratiop number) (ratiop divisor))
-       (setq quotient (integer-truncate
-		       (binary* (NUMERATOR number) (DENOMINATOR divisor))
-		       (binary* (DENOMINATOR number) (NUMERATOR divisor)))))
-      ((and (INTEGERP number) (INTEGERP divisor))
-       (setq quotient (integer-truncate number divisor)))
-      (t
-       (unless (REALP number)
-	 (type-error number 'REAL))
-       (type-error divisor 'REAL)))
-    (cl:values quotient (binary- number (binary* quotient divisor)))))
+(defun FTRUNCATE (number &optional divisor)
+  (divide-to-float #'truncate number (or divisor 1)))
 
-(cl:defun FTRUNCATE (number &OPTIONAL (divisor 1))
-  (MULTIPLE-VALUE-BIND (quotient remainder) (TRUNCATE number divisor)
-    (cl:values (FLOAT quotient) remainder)))
+(defun ROUND (number &optional divisor)
+  (divide #'round number (or divisor 1)))
 
-(cl:defun ROUND (number &OPTIONAL (divisor 1))
-  (MULTIPLE-VALUE-BIND (quotient remainder) (TRUNCATE number divisor)
-    (let ((twice-remainder (binary* 2 (ABS remainder)))
-          (magnitude (ABS divisor)))
-      (if (or (binary< magnitude twice-remainder)
-              (and (binary= magnitude twice-remainder) (ODDP quotient)))
-          (let ((step (if (eq (MINUSP remainder) (MINUSP divisor)) 1 -1)))
-            (cl:values (binary+ quotient step)
-                       (binary- remainder (binary* step divisor))))
-        (cl:values quotient remainder)))))
-
-(cl:defun FROUND (number &OPTIONAL (divisor 1))
-  (MULTIPLE-VALUE-BIND (quotient remainder) (ROUND number divisor)
-    (cl:values (FLOAT quotient) remainder)))
-
-(defun SIN (x)
-  (cond
-    ((REALP x)		(sin (FLOAT x)))
-    ((COMPLEXP x)	(error "TODO"))
-    (t			(type-error x 'NUMBER))))
-
-(defun COS (x)
-  (cond
-    ((REALP x)		(cos (FLOAT x)))
-    ((COMPLEXP x)	(error "TODO"))
-    (t			(type-error x 'NUMBER))))
-
-(defun TAN (x)
-  (cond
-    ((REALP x)		(tan (FLOAT x)))
-    ((COMPLEXP x)	(error "TODO"))
-    (t			(type-error x 'NUMBER))))
-
-(defun ASIN (x)
-  (cond
-    ((REALP x)		(asin (FLOAT x)))
-    ((COMPLEXP x)	(error "TODO"))
-    (t			(type-error x 'NUMBER))))
-
-(defun ACOS (x)
-  (cond
-    ((REALP x)		(acos (FLOAT x)))
-    ((COMPLEXP x)	(error "TODO"))
-    (t			(type-error x 'NUMBER))))
-
-(defun ATAN (x &optional y)
-  (when y (error "TODO"))
-  (cond
-    ((REALP x)		(atan (FLOAT x)))
-    ((COMPLEXP x)	(error "TODO"))
-    (t			(type-error x 'NUMBER))))
+(defun FROUND (number &optional divisor)
+  (divide-to-float #'round number (or divisor 1)))
 
 (DEFCONSTANT PI 3.141592653589793)
 
-(defun SINH (x)
-  (binary* 0.5 (binary- (EXP x) (EXP (cl:- x)))))
+;;; Functions of floats which Emacs Lisp doesn't have.
 
-(defun COSH (x)
-  (binary* 0.5 (binary+ (EXP x) (EXP (cl:- x)))))
+(defun real-expm1 (x)
+  "e^X - 1, accurate for small X."
+  (let ((y (exp x)))
+    (cond
+      ((= y 1.0)		x)
+      ((> (abs x) 1.0)		(- y 1.0))
+      (t			(/ (* (- y 1.0) x) (log y))))))
 
-(defun TANH (x)
-  (binary/ (binary- (EXP x) (EXP (cl:- x)))
-	   (binary+ (EXP x) (EXP (cl:- x)))))
+(defun real-log1p (x)
+  "The logarithm of 1 + X, accurate for small X."
+  (let ((y (+ 1.0 x)))
+    (if (= y 1.0)
+	x
+	(/ (* (log y) x) (- y 1.0)))))
+
+(defun real-sinh (x)
+  (if (< (abs x) 1.0)
+      (let ((y (real-expm1 x)))
+	(* 0.5 (+ y (/ y (+ y 1.0)))))
+      (* 0.5 (- (exp x) (exp (- x))))))
+
+(defun real-cosh (x)
+  (* 0.5 (+ (exp x) (exp (- x)))))
+
+(defun real-tanh (x)
+  (if (> (abs x) 22.0)
+      (copysign 1.0 x)
+      (let ((y (real-expm1 (* 2.0 x))))
+	(/ y (+ y 2.0)))))
+
+(defun real-asinh (x)
+  (let ((y (abs x)))
+    (copysign (if (> y 1e8)
+		  (+ (log y) (log 2.0))
+		  (real-log1p
+		   (+ y (/ (* y y) (+ 1.0 (sqrt (+ 1.0 (* y y))))))))
+	      x)))
+
+(defun real-acosh (x)
+  (if (> x 1e8)
+      (+ (log x) (log 2.0))
+      (let ((y (- x 1.0)))
+	(real-log1p (+ y (sqrt (+ (* 2.0 y) (* y y))))))))
+
+(defun real-atanh (x)
+  (let ((y (abs x)))
+    (copysign (* 0.5 (real-log1p (/ (* 2.0 y) (- 1.0 y)))) x)))
+
+(defun real-hypot (x y)
+  (let* ((x (abs x))
+	 (y (abs y))
+	 (large (max x y)))
+    (if (or (= large 0) (not (float-finite-p large)))
+	large
+	(let ((ratio (/ (min x y) large)))
+	  (* large (sqrt (+ 1.0 (* ratio ratio))))))))
+
+(defun check-range (result operation &rest operands)
+  "Signal an error if RESULT, which can't be zero mathematically, has
+overflowed or underflowed.  Return RESULT."
+  (cond
+    ((= result 0)
+     (apply #'arithmetic-error 'FLOATING-POINT-UNDERFLOW operation operands))
+    ((and (= (abs result) 1.0e+INF)
+	  (every (lambda (x) (or (not (floatp x)) (float-finite-p x)))
+		 operands))
+     (apply #'arithmetic-error 'FLOATING-POINT-OVERFLOW operation operands)))
+  result)
+
+(defmacro define-float-function (name real-form real-part imaginary-part)
+  "Define a function of X.  The forms for a complex X refer to its parts
+as A and B."
+  `(defun ,name (x)
+     (cond
+       ((REALP x)
+	(setq x (FLOAT x))
+	,real-form)
+       ((COMPLEXP x)
+	(let ((a (FLOAT (complex-real x)))
+	      (b (FLOAT (complex-imag x))))
+	  (vector 'COMPLEX ,real-part ,imaginary-part)))
+       (t
+	(type-error x 'NUMBER)))))
+
+(define-float-function SIN (sin x)
+  (* (sin a) (real-cosh b))
+  (* (cos a) (real-sinh b)))
+
+(define-float-function COS (cos x)
+  (* (cos a) (real-cosh b))
+  (- (* (sin a) (real-sinh b))))
+
+(define-float-function TAN (tan x)
+  (if (> (abs b) 22.0)
+      (/ (* 2.0 (sin (* 2.0 a))) (exp (* 2.0 (abs b))))
+      (/ (sin (* 2.0 a)) (+ (cos (* 2.0 a)) (real-cosh (* 2.0 b)))))
+  (if (> (abs b) 22.0)
+      (copysign 1.0 b)
+      (/ (real-sinh (* 2.0 b)) (+ (cos (* 2.0 a)) (real-cosh (* 2.0 b))))))
+
+(define-float-function SINH (real-sinh x)
+  (* (real-sinh a) (cos b))
+  (* (real-cosh a) (sin b)))
+
+(define-float-function COSH (real-cosh x)
+  (* (real-cosh a) (cos b))
+  (* (real-sinh a) (sin b)))
+
+(define-float-function TANH (real-tanh x)
+  (if (> (abs a) 22.0)
+      (copysign 1.0 a)
+      (/ (real-sinh (* 2.0 a)) (+ (real-cosh (* 2.0 a)) (cos (* 2.0 b)))))
+  (if (> (abs a) 22.0)
+      (/ (* 2.0 (sin (* 2.0 b))) (exp (* 2.0 (abs a))))
+      (/ (sin (* 2.0 b)) (+ (real-cosh (* 2.0 a)) (cos (* 2.0 b))))))
+
+(define-float-function EXP (check-range (exp x) 'EXP x)
+  (* (exp a) (cos b))
+  (* (exp a) (sin b)))
+
+;;; The inverse functions of complex numbers, and of reals whose result is
+;;; complex, use the formulas in W. Kahan, "Branch Cuts for Complex
+;;; Elementary Functions", which are accurate and agree with the standard
+;;; on the branch cuts.
+
+(defun complex-asin (x)
+  (let ((y (SQRT (binary- 1 x)))
+	(z (SQRT (binary+ 1 x))))
+    (vector 'COMPLEX
+	    (atan (FLOAT (REALPART x)) (FLOAT (REALPART (binary* y z))))
+	    (real-asinh (FLOAT (IMAGPART (binary* (CONJUGATE y) z)))))))
+
+(defun complex-acos (x)
+  (let ((y (SQRT (binary- 1 x)))
+	(z (SQRT (binary+ 1 x))))
+    (vector 'COMPLEX
+	    (* 2.0 (atan (FLOAT (REALPART y)) (FLOAT (REALPART z))))
+	    (real-asinh (FLOAT (IMAGPART (binary* (CONJUGATE z) y)))))))
+
+(defun complex-acosh (x)
+  (let ((y (SQRT (binary- x 1)))
+	(z (SQRT (binary+ x 1))))
+    (vector 'COMPLEX
+	    (real-asinh (FLOAT (REALPART (binary* (CONJUGATE y) z))))
+	    (* 2.0 (atan (FLOAT (IMAGPART y)) (FLOAT (REALPART z)))))))
+
+(defun complex-atanh (x)
+  (let ((y (binary* 0.5 (binary- (LOG (binary+ 1 x)) (LOG (binary- 1 x))))))
+    (vector 'COMPLEX (FLOAT (REALPART y)) (FLOAT (IMAGPART y)))))
+
+(defun times-i (x)
+  (vector 'COMPLEX (- (FLOAT (IMAGPART x))) (FLOAT (REALPART x))))
+
+(defun divide-by-i (x)
+  (vector 'COMPLEX (complex-imag x) (- (complex-real x))))
+
+(defun ASIN (x)
+  (check-number x)
+  (if (and (REALP x) (binary<= -1 x) (binary<= x 1))
+      (asin (FLOAT x))
+      (complex-asin x)))
+
+(defun ACOS (x)
+  (check-number x)
+  (if (and (REALP x) (binary<= -1 x) (binary<= x 1))
+      (acos (FLOAT x))
+      (complex-acos x)))
+
+(defun ATAN (y &rest x)
+  (cond
+    (x
+     (when (rest x)
+       (ERROR 'PROGRAM-ERROR))
+     (check-real y)
+     (check-real (first x))
+     (atan (FLOAT y) (FLOAT (first x))))
+    ((REALP y)
+     (atan (FLOAT y)))
+    (t
+     (check-number y)
+     (divide-by-i (complex-atanh (times-i y))))))
 
 (defun ASINH (x)
-  (LOG (binary+ x (SQRT (1+ (binary* x x))))))
+  (check-number x)
+  (if (REALP x)
+      (real-asinh (FLOAT x))
+      (divide-by-i (complex-asin (times-i x)))))
 
 (defun ACOSH (x)
-  (binary* 2 (LOG (binary+ (SQRT (binary* 0.5 (1+ x)))
-			   (SQRT (binary* 0.5 (1- x)))))))
+  (check-number x)
+  (if (and (REALP x) (binary<= 1 x))
+      (real-acosh (FLOAT x))
+      (complex-acosh x)))
 
 (defun ATANH (x)
-  (binary* 0.5 (binary- (LOG (1+ x)) (LOG (binary- 1 x)))))
+  (check-number x)
+  (if (and (REALP x) (binary< -1 x) (binary< x 1))
+      (real-atanh (FLOAT x))
+      (complex-atanh x)))
 
 (defun cl:* (&rest numbers)
-  (reduce #'binary* numbers :initial-value 1))
-
-(defconst multiplication-limit (floor (sqrt most-positive-fixnum)))
+  (let ((product (if numbers (pop numbers) 1)))
+    (check-number product)
+    (dolist (num numbers product)
+      (setq product (binary* product num)))))
 
 (defun binary* (x y)
   (cond
-    ((and (integerp x) (integerp y))
-     (if (or native-bignum-arithmetic-p
-             (and (< x multiplication-limit)
-	          (> x (- multiplication-limit))
-	          (< y multiplication-limit)
-	          (> y (- multiplication-limit))))
-	 (* x y)
-	 (bignum* (vector 'BIGNUM x (if (minusp x) -1 0))
-		  (vector 'BIGNUM y (if (minusp y) -1 0)))))
-    ((or (COMPLEXP x) (COMPLEXP y))
-     (COMPLEX (binary- (binary* (REALPART x) (REALPART y))
-		       (binary* (IMAGPART x) (IMAGPART y)))
-	      (binary+ (binary* (REALPART x) (IMAGPART y))
-		       (binary* (IMAGPART x) (REALPART y)))))
+    ((and (numberp x) (numberp y))
+     (* x y))
+    ((COMPLEXP x)
+     (check-number y)
+     (let ((rx (complex-real x))
+	   (ix (complex-imag x)))
+       (if (COMPLEXP y)
+	   (let ((ry (complex-real y))
+		 (iy (complex-imag y)))
+	     (COMPLEX (binary- (binary* rx ry) (binary* ix iy))
+		      (binary+ (binary* rx iy) (binary* ix ry))))
+	   (COMPLEX (binary* rx y) (binary* ix y)))))
+    ((COMPLEXP y)
+     (check-number x)
+     (binary* y x))
     ((floatp x)
+     (check-number y)
      (* x (FLOAT y)))
     ((floatp y)
+     (check-number x)
      (* (FLOAT x) y))
-    ((or (ratiop x) (ratiop y))
-     (make-ratio (binary* (NUMERATOR x) (NUMERATOR y))
-		 (binary* (DENOMINATOR x) (DENOMINATOR y))))
-    ((or (INTEGERP x) (INTEGERP y))
-     (when (integerp x)
-       (setq x (vector 'BIGNUM x (if (minusp x) -1 0))))
-     (when (integerp y)
-       (setq y (vector 'BIGNUM y (if (minusp y) -1 0))))
-     (bignum* x y))
     (t
-     (unless (NUMBERP x)
-       (type-error x 'NUMBER))
-     (type-error y 'NUMBER))))
-
-(defun bignum* (x y)
-  (cond
-    ((equal x [BIGNUM 1 0])
-     (canonical-bignum y))
-    ((equal x [BIGNUM -1 -1])
-     (cl:- (canonical-bignum y)))
-    ((equal y [BIGNUM 10 0])
-     (setq x (canonical-bignum x))
-;    (print (format "(bignum* %s %s)" x y))
-     (let* ((2x (binary+ x x))
-	    (4x (binary+ 2x 2x))
-	    (5x (binary+ 4x x)))
-;      (print (format "%s %s %s" 2x 4x 5x))
-       (binary+ 5x 5x)))
-    (t
-     (setq x (canonical-bignum x))
-     (setq y (canonical-bignum y))
-     (let ((sign 1)
-	   (z 0))
-       (when (MINUSP x)
-	 (setq x (cl:- x) sign -1))
-       (when (MINUSP y)
-	 (setq y (cl:- y) sign (- sign)))
-       (while (PLUSP x)
-	 (when (LOGBITP 0 x)
-	   (setq z (binary+ z y)))
-	 (setq y (ASH y 1))
-	 (setq x (ASH x -1)))
-       (binary* sign z)))))
+     (check-number x)
+     (check-number y)
+     (make-ratio (* (NUMERATOR x) (NUMERATOR y))
+		 (* (DENOMINATOR x) (DENOMINATOR y))))))
 
 (defun cl:+ (&rest numbers)
-  (reduce #'binary+ numbers :initial-value 0))
+  (let ((sum (if numbers (pop numbers) 0)))
+    (check-number sum)
+    (dolist (num numbers sum)
+      (setq sum (binary+ sum num)))))
 
 (defun binary+ (x y)
   (cond
-    ((and (integerp x) (integerp y))
-     (let ((sum (+ x y)))
-       (cond
-	 ((and (>= x 0) (>= y 0) (minusp sum))
-	  (vector 'BIGNUM sum 0))
-	 ((and (minusp x) (minusp y) (>= sum 0))
-	  (vector 'BIGNUM sum -1))
-	 (t
-	  sum))))
+    ((and (numberp x) (numberp y))
+     (+ x y))
     ((or (COMPLEXP x) (COMPLEXP y))
+     (check-number x)
+     (check-number y)
      (COMPLEX (binary+ (REALPART x) (REALPART y))
 	      (binary+ (IMAGPART x) (IMAGPART y))))
     ((floatp x)
+     (check-number y)
      (+ x (FLOAT y)))
     ((floatp y)
+     (check-number x)
      (+ (FLOAT x) y))
-    ((or (ratiop x) (ratiop y))
-     (make-ratio (binary+ (binary* (NUMERATOR x) (DENOMINATOR y))
-			  (binary* (DENOMINATOR x) (NUMERATOR y)))
-		 (binary* (DENOMINATOR x) (DENOMINATOR y))))
-    ((or (bignump x) (bignump y))
-;    (print (format "%s %s" x y))
-     (cond
-       ((integerp x)	(bignum+fixnum y x))
-       ((integerp y)	(bignum+fixnum x y))
-       (t		(bignum+bignum x y))))
     (t
-     (error "error"))))
-
-(defun bignum+fixnum (x y)
-  (let* ((x0 (aref x 1))
-	 (sum (+ x0 y))
-	 (new (copy-sequence x)))
-    (aset new 1 sum)
-;   (print x0)
-;   (print y)
-;   (print sum)
-    (cond
-      ;; negative + positive -> positive: carry
-      ((and (minusp x0) (>= y 0) (>= sum 0))
-       (bignum+bignum new [BIGNUM 0 1]))
-      ;; positive + negative -> negative: borrow
-      ((and (>= x0 0) (minusp y) (minusp sum))
-       (bignum+bignum new [BIGNUM 0 -1]))
-      ;; positive + positive -> negative: no overflow
-      ;; negative + negative -> positive: no overflow
-      (t
-       (canonical-bignum new)))))
-
-(defun bignum+bignum (x y)
-  (canonical-bignum (bignum+ (bignum-list x) (bignum-list y))))
-
-(cl:defun bignum-list (num &OPTIONAL (index 1))
-  (if (= index (length num))
-      nil
-      (cons (aref num index) (bignum-list num (1+ index)))))
-
-(defun canonical-bignum (object)
-  (cond
-    ((bignump object)
-     (canonical-bignum (bignum-list object)))
-    ((listp object)
-     (setq object (truncate-sign-extension object))
-     (if (eql (length object) 1)
-	 (first object)
-	 (let ((bignum (make-vector (1+ (length object)) 'BIGNUM))
-	       (i 0))
-	   (dolist (n object)
-	     (aset bignum (incf i) n))
-	   bignum)))
-    (t
-     (error "error"))))
-
-(defun truncate-sign-extension (list &optional prev)
-  (if (null list)
-      nil
-      (let ((rest (truncate-sign-extension (rest list) (first list))))
-	(setf (cdr list) rest)
-	(if (null rest)
-	    (let ((this (first list)))
-	      (cond
-		((and (zerop this) prev (>= prev 0))
-		 nil)
-		((and (eql this -1) prev (minusp prev))
-		 nil)
-		(t
-		 list)))
-	    list))))
-
-(cl:defun bignum+ (x y &OPTIONAL (carry 0))
-; (print (format "(bignum+ %s %s %s)" x y carry))
-  (cond
-    ((null x)
-     (if (zerop carry)
-	 y
-	 (bignum+ y (list carry))))
-    ((null y)
-     (if (zerop carry)
-	 x 
-	 (bignum+ x (list carry))))
-    (t
-     (let* ((x0 (car x))
-	    (y0 (car y))
-	    (sum (+ x0 y0 carry)))
-;      (print (format "x0=%s y0=%s sum=%s" x0 y0 sum))
-       (if (and (null (rest x)) (null (rest y))
-		(>= x0 0) (>= y0 0) (minusp sum))
-	   ;; Last number wrapped from positive to negative.
-	   ;; Need a final zero.
-	   (cons sum '(0))
-	   (cons sum
-		 (bignum+
-		  (rest x)
-		  (rest y)
-		  (if (or (and (minusp x0) (>= y0 0) (>= sum 0) (rest x))
-			  (and (>= x0 0) (minusp y0) (>= sum 0) (rest y))
-			  (and (minusp x0) (minusp y0) (rest x) (rest y)))
-		      1 0))))))))
+     (check-number x)
+     (check-number y)
+     (make-ratio (+ (* (NUMERATOR x) (DENOMINATOR y))
+		    (* (DENOMINATOR x) (NUMERATOR y)))
+		 (* (DENOMINATOR x) (DENOMINATOR y))))))
 
 (defun cl:- (number &rest numbers)
-  (if (null numbers)
-      (cond
-	((or (integerp number) (floatp number))
-	 (if (and (not native-bignum-arithmetic-p)
-                  (eql number MOST-NEGATIVE-FIXNUM))
-	     (vector 'BIGNUM number 0)
-	     (- number)))
-	((ratiop number)
-	 (vector 'RATIO (cl:- (NUMERATOR number)) (DENOMINATOR number)))
-	((COMPLEXP number)
-	 (vector 'COMPLEX (cl:- (REALPART number)) (cl:- (IMAGPART number))))
-	((bignump number)
-	 (bignum+fixnum (LOGNOT number) 1))
-	(t
-	 (error "error")))
-      (dolist (num numbers number)
-	(setq number (binary- number num)))))
+  (cond
+    ((null numbers)
+     (cond
+       ((numberp number)
+	(- number))
+       ((ratiop number)
+	(vector 'RATIO (- (ratio-num number)) (ratio-den number)))
+       (t
+	(check-number number)
+	(vector 'COMPLEX (cl:- (complex-real number))
+			 (cl:- (complex-imag number))))))
+    (t
+     (dolist (num numbers number)
+       (setq number (binary- number num))))))
 
 (defun binary- (x y)
-  (binary+ x (cl:- y)))
+  (if (and (numberp x) (numberp y))
+      (- x y)
+      (binary+ x (cl:- y))))
 
 (defun cl:/ (number &rest numbers)
   (if (null numbers)
-      (cond
-	((INTEGERP number)
-	 (make-ratio 1 number))
-	((floatp number)
-	 (/ 1.0 number))
-	((ratiop number)
-	 (make-ratio (DENOMINATOR number) (NUMERATOR number)))
-	((COMPLEXP number)
-	 (binary/ 1 number))
-	(t
-	 (error "error")))
+      (binary/ 1 number)
       (dolist (num numbers number)
 	(setq number (binary/ number num)))))
 
 (defun binary/ (x y)
+  (check-number x)
+  (check-number y)
   (cond
-    ((and (INTEGERP x) (INTEGERP y))
+    ((and (integerp x) (integerp y))
      (make-ratio x y))
-    ((or (COMPLEXP x) (COMPLEXP y))
-     (let* ((rx (REALPART x))
-	    (ry (REALPART y))
-	    (ix (IMAGPART x))
-	    (iy (IMAGPART y))
-	    (div (binary+ (binary* ry ry) (binary* iy iy))))
-       (COMPLEX (binary/ (binary+ (binary* rx ry) (binary* ix iy)) div)
-		(binary/ (binary- (binary* ix ry) (binary* rx iy)) div))))
-    ((floatp x)
-     (/ x (FLOAT y)))
-    ((floatp y)
-     (/ (FLOAT x) y))
-    ((or (RATIONALP x) (RATIONALP y))
-     (make-ratio (binary* (NUMERATOR x) (DENOMINATOR y))
-		 (binary* (DENOMINATOR x) (NUMERATOR y))))
+    ((COMPLEXP y)
+     (let* ((ry (complex-real y))
+	    (iy (complex-imag y))
+	    (numerator (binary* x (CONJUGATE y)))
+	    (divisor (binary+ (binary* ry ry) (binary* iy iy))))
+       (COMPLEX (binary/ (REALPART numerator) divisor)
+		(binary/ (IMAGPART numerator) divisor))))
+    ((COMPLEXP x)
+     (COMPLEX (binary/ (complex-real x) y)
+	      (binary/ (complex-imag x) y)))
+    ((or (floatp x) (floatp y))
+     (/ (FLOAT x) (FLOAT y)))
     (t
-     (unless (NUMBERP x)
-       (type-error x 'NUMBER))
-     (type-error y 'NUMER))))
-  
+     (make-ratio (* (NUMERATOR x) (DENOMINATOR y))
+		 (* (DENOMINATOR x) (NUMERATOR y))))))
+
 (defun cl:1+ (number)
   (binary+ number 1))
 
@@ -658,431 +588,469 @@
 
 (defun ABS (number)
   (cond
-    ((integerp number)
-     (if (and (not native-bignum-arithmetic-p) (eql number MOST-NEGATIVE-FIXNUM))
-	 (vector 'BIGNUM number 0)
-	 (abs number)))
-    ((floatp number)
+    ((numberp number)
      (abs number))
     ((ratiop number)
-     (vector 'RATIO (ABS (NUMERATOR number)) (DENOMINATOR number)))
-    ((COMPLEXP number)
-     (let ((r (FLOAT (REALPART number)))
-	   (i (FLOAT (IMAGPART number))))
-       (sqrt (+ (* r r) (* i i)))))
-    ((bignump number)
-     (if (MINUSP number)
-	 (cl:- number)
-	 number))
+     (vector 'RATIO (abs (ratio-num number)) (ratio-den number)))
     (t
-     (type-error number 'NUMBER))))
+     (check-number number)
+     (real-hypot (FLOAT (complex-real number))
+		 (FLOAT (complex-imag number))))))
 
 (defun EVENP (num)
-  (if (INTEGERP num)
-      (not (LOGBITP 0 num))
-      (type-error num 'INTEGER)))
+  (check-integer num)
+  (truth (eq (logand num 1) 0)))
 
 (defun ODDP (num)
-  (if (INTEGERP num)
-      (LOGBITP 0 num)
-      (type-error num 'INTEGER)))
-
-(defun EXP (num)
-  (cond
-    ((REALP num)	(exp (FLOAT num)))
-    ((COMPLEXP num)	(error "TODO"))
-    (t			(type-error num 'NUMBER))))
+  (check-integer num)
+  (truth (eq (logand num 1) 1)))
 
 (defun EXPT (base power)
+  (check-number base)
+  (check-number power)
   (cond
-    ((and (RATIONALP base) (INTEGERP power))
-     (exact-expt base power))
-    ((and (REALP base) (REALP power))
-     (expt (FLOAT base) (FLOAT power)))
-    ((and (NUMBERP base) (NUMBERP power))
-     (error "TODO"))
+    ((integerp power)
+     (cond
+       ((floatp base)
+	(real-expt base (float power)))
+       ((minusp power)
+	(binary/ 1 (exact-expt base (- power))))
+       (t
+	(exact-expt base power))))
+    ((and (REALP base) (REALP power)
+	  (or (not (MINUSP base))
+	      (= (FLOAT power) (ftruncate (FLOAT power)))))
+     (real-expt (FLOAT base) (FLOAT power)))
+    ((not (ZEROP base))
+     (EXP (binary* power (LOG base))))
+    ((PLUSP (REALPART power))
+     (binary* base power))
     (t
-     (unless (NUMBERP base)
-       (type-error base 'NUMBER))
-     (type-error power 'NUMBER))))
+     (arithmetic-error 'DIVISION-BY-ZERO 'EXPT base power))))
+
+(defun real-expt (base power)
+  (cond
+    ((/= base 0)
+     (check-range (expt base power) 'EXPT base power))
+    ((< power 0)
+     (arithmetic-error 'DIVISION-BY-ZERO 'EXPT base power))
+    (t
+     (expt base power))))
 
 (defun exact-expt (base power)
+  "Raise BASE to a nonnegative integer POWER by multiplication."
   (cond
-    ((ZEROP power)
-     1)
-    ((MINUSP power)
-     (exact-expt (make-ratio (DENOMINATOR base) (NUMERATOR base))
-		 (cl:- power)))
+    ((integerp base)
+     (expt base power))
+    ((ratiop base)
+     (if (eq power 0)
+	 1
+	 (vector 'RATIO (expt (ratio-num base) power)
+			(expt (ratio-den base) power))))
     (t
-     (let ((result 1))
-       (while (PLUSP power)
-	 (when (LOGBITP 0 power)
+     (let ((result (COMPLEX (binary+ 1 (binary* 0 (REALPART base)))
+			    (binary* 0 (IMAGPART base)))))
+       (while (> power 0)
+	 (when (eq (logand power 1) 1)
 	   (setq result (binary* result base)))
-	 (setq base (binary* base base))
-	 (setq power (ASH power -1)))
+	 (setq power (ash power -1))
+	 (when (> power 0)
+	   (setq base (binary* base base))))
        result))))
 
 (defun GCD (&rest numbers)
-  (reduce #'binary-gcd numbers :initial-value 0))
+  (let ((gcd 0))
+    (dolist (num numbers gcd)
+      (check-integer num)
+      (setq gcd (binary-gcd gcd num)))))
 
 (defun binary-gcd (x y)
-  (cond
-    ((or (eq x 1) (eq y 1))
-     1)
-    ((and (integerp x) (integerp y))
-     (when (> y x)
-       (psetq x y y x))
-     (while (not (zerop y))
-       (psetq y (% x y) x y))
-     (abs x))
-    (t
-     (when (cl:> y x)
-       (psetq x y y x))
-     (while (not (ZEROP y))
-       (psetq y (REM x y) x y))
-     (ABS x))))
+  (while (not (eq y 0))
+    (psetq y (% x y) x y))
+  (abs x))
 
-(cl:defmacro INCF (place &optional delta)
-  (unless delta
-    (setq delta 1))
+(defun increment-expansion (function place delta env)
+  "Expand INCF or DECF with FUNCTION, whose name is a string, and DELTA."
   (MULTIPLE-VALUE-BIND (temps values variables setter getter)
-      (GET-SETF-EXPANSION place nil) ;TODO: &environment
-    `(LET* (,@(MAPCAR #'list temps values)
-	    (,(first variables)
-	     ,(if (eq delta 1)
-		  `(,(INTERN "1+" *cl-package*) ,getter)
-		  `(,(INTERN "+" *cl-package*) ,getter ,delta))))
-       ,setter)))
+      (GET-SETF-EXPANSION place env)
+    (with-gensyms (temp)
+      ;; DELTA is evaluated before PLACE is read.
+      (let ((bindings (MAPCAR #'list temps values)))
+	(unless (or (null delta) (numberp delta))
+	  (setq bindings (append bindings `((,temp ,delta)))
+		delta temp))
+	`(LET* (,@bindings
+		(,(first variables)
+		 ,(if (memq delta '(nil 1))
+		      `(,(INTERN (concat "1" function) *cl-package*) ,getter)
+		      `(,(INTERN function *cl-package*) ,getter ,delta))))
+	   ,setter)))))
 
-(cl:defmacro DECF (place &optional delta)
-  (unless delta
-    (setq delta 1))
-  (MULTIPLE-VALUE-BIND (temps values variables setter getter)
-      (GET-SETF-EXPANSION place nil) ;TODO: &environment
-    `(LET* (,@(MAPCAR #'list temps values)
-	    (,(first variables)
-	     ,(if (eq delta 1)
-		  `(,(INTERN "1-" *cl-package*) ,getter)
-		  `(,(INTERN "-" *cl-package*) ,getter ,delta))))
-       ,setter)))
+(cl:defmacro INCF (place &optional delta &environment env)
+  (increment-expansion "+" place delta env))
+
+(cl:defmacro DECF (place &optional delta &environment env)
+  (increment-expansion "-" place delta env))
 
 (defun LCM (&rest numbers)
-  (if (null numbers)
-      1
-      (reduce #'binary-lcm numbers)))
+  (let ((lcm 1))
+    (dolist (num numbers lcm)
+      (check-integer num)
+      (setq lcm (if (or (eq num 0) (eq lcm 0))
+		    0
+		    (abs (* lcm (/ num (binary-gcd lcm num)))))))))
 
-(defun binary-lcm (x y)
-  (if (or (ZEROP x) (ZEROP y))
-      0
-      (integer-truncate (ABS (binary* x y)) (GCD x y))))
-
-(cl:defun LOG (number &OPTIONAL (base (exp 1)))
+(defun LOG (number &optional base)
+  (check-number number)
   (cond
-    ((and (REALP number) (REALP base))
-     (log (FLOAT number) (FLOAT base)))
-    ((and (NUMBERP number) (NUMBERP base))
-     (error "TODO"))
+    ((null base)
+     (natural-log number))
+    ((ZEROP base)
+     (if (and (RATIONALP number) (RATIONALP base)) 0 0.0))
+    ((and (floatp number) (REALP base) (PLUSP number) (PLUSP base))
+     (log number (FLOAT base)))
+    ((and (integerp number) (integerp base) (< 0 number (ash 1 1000))
+	  (< 0 base (ash 1 1000)))
+     (log (float number) (float base)))
     (t
-     (unless (NUMBERP number)
-       (type-error number 'NUMBER))
-     (type-error base 'NUMBER))))
-  
+     (binary/ (natural-log number) (natural-log base)))))
+
+(defun natural-log (number)
+  (cond
+    ((ZEROP number)
+     (arithmetic-error 'DIVISION-BY-ZERO 'LOG number))
+    ((COMPLEXP number)
+     (vector 'COMPLEX (log (ABS number)) (PHASE number)))
+    ((MINUSP number)
+     (vector 'COMPLEX (natural-log (cl:- number)) PI))
+    ((floatp number)
+     (log number))
+    ((ratiop number)
+     (if (< -1000 (- (INTEGER-LENGTH (ratio-num number))
+		     (INTEGER-LENGTH (ratio-den number)))
+	    1000)
+	 (log (FLOAT number))
+	 (- (natural-log (ratio-num number))
+	    (natural-log (ratio-den number)))))
+    (t
+     ;; The number may be too large for a float.
+     (let ((shift (max 0 (- (INTEGER-LENGTH number) 1000))))
+       (+ (log (float (ash number (- shift)))) (* shift (log 2.0)))))))
+
 (defun MOD (number divisor)
-  (NTH-VALUE 1 (FLOOR number divisor)))
+  (if (and (integerp number) (integerp divisor) (not (eq divisor 0)))
+      (mod number divisor)
+      (NTH-VALUE 1 (divide #'floor number divisor))))
 
 (defun REM (number divisor)
-  (NTH-VALUE 1 (TRUNCATE number divisor)))
+  (if (and (integerp number) (integerp divisor) (not (eq divisor 0)))
+      (% number divisor)
+      (NTH-VALUE 1 (divide #'truncate number divisor))))
 
 (defun SIGNUM (number)
+  (check-number number)
   (cond
-    ((RATIONALP number) (cond ((PLUSP number)	1)
-			      ((ZEROP number)	0)
-			      ((MINUSP number)	-1)))
-    ((floatp number)	(cond ((plusp number)	1.0)
-			      ((zerop number)	0.0)
-			      ((minusp number)	-1.0)))
-    ((COMPLEXP number)	(if (ZEROP number)	number
-						(binary/ number (ABS number))))
-    (t			(type-error number 'NUMBER))))
+    ((ZEROP number)	number)
+    ((COMPLEXP number)	(binary/ number (ABS number)))
+    ((floatp number)	(if (< number 0) -1.0 1.0))
+    ((MINUSP number)	-1)
+    (t			1)))
 
 (defun SQRT (number)
   (cond
-    ((REALP number)	(sqrt (FLOAT number)))
-    ((COMPLEXP number)	(error "TODO"))
-    (t			(type-error number 'NUMBER))))
+    ((REALP number)
+     (if (MINUSP number)
+	 (vector 'COMPLEX 0.0 (real-sqrt (cl:- number)))
+	 (real-sqrt number)))
+    ((COMPLEXP number)
+     (let* ((x (FLOAT (complex-real number)))
+	    (y (FLOAT (complex-imag number)))
+	    ;; Halve before adding to avoid an overflow.
+	    (root (sqrt (+ (* 0.5 (real-hypot x y)) (* 0.5 (abs x))))))
+       (cond
+	 ((= root 0)
+	  (vector 'COMPLEX 0.0 y))
+	 ((< x 0)
+	  (vector 'COMPLEX (/ (abs y) root 2.0) (copysign root y)))
+	 (t
+	  (vector 'COMPLEX root (/ y root 2.0))))))
+    (t
+     (type-error number 'NUMBER))))
 
-;;; http://www.embedded.com/98/9802fe2.htm
+(defun real-sqrt (number)
+  (let ((shift (if (integerp number)
+		   (/ (max 0 (- (INTEGER-LENGTH number) 1000)) 2)
+		   0)))
+    (if (zerop shift)
+	(sqrt (FLOAT number))
+	;; The number may be too large for a float though its root isn't.
+	(check-range (ldexp (sqrt (float (ash number (* -2 shift)))) shift)
+		     'SQRT number))))
+
 (defun ISQRT (number)
-  (unless (and (INTEGERP number) (not (MINUSP number)))
-    (type-error number '(INTEGER 0 *)))
-  (do ((rem 0)
-       (root 0)
-       (i (LOGAND (INTEGER-LENGTH number) -2) (- i 2)))
-      ((minusp i)
-       (ASH root -1))
-    (setq root (binary+ root root)
-	  rem (binary+ (ASH rem 2) (LOGAND (ASH number (- i)) 3))
-	  root (binary+ root 1))
-    (if (binary<= root rem)
-	(setq rem (binary- rem root)
-	      root (binary+ root 1))
-	(setq root (binary+ root -1)))))
-; (defun ISQRT (number)
-;   (do ((rem 0)
-;        (root 0)
-;        divisor
-;        (i (LOGAND (INTEGER-LENGTH number) -2) (- i 2)))
-;       ((minusp i)
-;        root)
-;     (setq root (binary+ root root)
-; 	  rem (binary+ (ASH rem 2) (LOGAND (ASH number (- i)) 3))
-; 	  divisor (binary+ (binary+ root root) 1))
-;     (when (binary<= divisor rem)
-;       (setq rem (binary- rem divisor)
-; 	    root (binary+ root 1)))))
+  (unless (and (integerp number) (>= number 0))
+    (type-error number '(INTEGER 0)))
+  (if (eq number 0)
+      0
+      ;; Newton's method, from above.
+      (let* ((root (ash 1 (/ (1+ (INTEGER-LENGTH number)) 2)))
+	     (next (/ (+ root (/ number root)) 2)))
+	(while (< next root)
+	  (setq root next
+		next (/ (+ root (/ number root)) 2)))
+	root)))
 
 ;;; System Class RANDOM-STATE
 
+;;; Emacs has one generator, whose state can't be copied, so implement
+;;; another: P. L'Ecuyer, "Efficient and Portable Combined Random Number
+;;; Generators".  Its state is two integers.
+
+(defconst random-modulus-1 2147483563)
+(defconst random-modulus-2 2147483399)
+
 (defun MAKE-RANDOM-STATE (&optional state)
-  (vector
-   'RANDOM-STATE
-   (cond
-     ((null state)		0)
-     ((eq state T)		(random-state-x *RANDOM-STATE*))
-     ((RANDOM-STATE-P state)	(random-state-x state))
-     (t				(type-error state
-					    '(OR BOOLEAN RANDOM-STATE))))))
+  (cond
+    ((null state)
+     (copy-sequence *RANDOM-STATE*))
+    ((or (eq state 'T) (eq state t))
+     (vector 'RANDOM-STATE (1+ (random (1- random-modulus-1)))
+			   (1+ (random (1- random-modulus-2)))))
+    ((RANDOM-STATE-P state)
+     (copy-sequence state))
+    (t
+     (type-error state '(OR BOOLEAN RANDOM-STATE)))))
+
+(defun random-bits (state)
+  "The next 30 random bits from STATE."
+  (logand (- (setf (random-state-s1 state)
+		   (% (* 40014 (random-state-s1 state)) random-modulus-1))
+	     (setf (random-state-s2 state)
+		   (% (* 40692 (random-state-s2 state)) random-modulus-2)))
+	  #x3fffffff))
 
 (defun RANDOM (limit &optional state)
-  ;; TODO: use state
+  (setq state (or state *RANDOM-STATE*))
+  (unless (RANDOM-STATE-P state)
+    (type-error state 'RANDOM-STATE))
   (cond
-    ((integerp limit)
-     (random limit))
-    ((floatp limit)
-     (/ (* limit (random MOST-POSITIVE-FIXNUM)) MOST-POSITIVE-FIXNUM))
-    ((bignump limit)
-     ;; TODO
-     0)))
+    ((and (integerp limit) (> limit 0))
+     ;; Take at least 30 more bits than the limit has, so that the modulo
+     ;; operation doesn't favour small numbers noticeably.
+     (let ((bits (random-bits state))
+	   (limit-left limit))
+       (while (> limit-left 0)
+	 (setq bits (logior (ash bits 30) (random-bits state))
+	       limit-left (ash limit-left -30)))
+       (% bits limit)))
+    ((and (floatp limit) (> limit 0))
+     (let ((bits (logior (ash (random-bits state) 23)
+			 (ash (random-bits state) -7))))
+       (* limit (ldexp (float bits) -53))))
+    (t
+     (type-error limit '(OR (INTEGER (0)) (FLOAT (0.0)))))))
 
 (defun RANDOM-STATE-P (object)
-  (vector-and-typep object 'RANDOM-STATE))
+  (truth (vector-and-typep object 'RANDOM-STATE)))
 
-(DEFVAR *RANDOM-STATE* (MAKE-RANDOM-STATE))
+(DEFVAR *RANDOM-STATE* (vector 'RANDOM-STATE 12345 67890))
 
 (defun NUMBERP (object)
-  (or (numberp object)
-      (and (vectorp object)
-	   (let ((type (aref object 0)))
-	     (or (eq type 'BIGNUM)
-		 (eq type 'RATIO)
-		 (eq type 'COMPLEX))))))
+  (truth (or (numberp object)
+	     (and (vectorp object)
+		  (> (length object) 0)
+		  (memq (aref object 0) '(RATIO COMPLEX))))))
 
 (defun CIS (x)
-  (unless (REALP x)
-    (type-error x 'REAL))
-  (EXP (vector 'COMPLEX 0 x)))
+  (check-real x)
+  (setq x (FLOAT x))
+  (vector 'COMPLEX (cos x) (sin x)))
 
-(cl:defun COMPLEX (realpart &OPTIONAL (imagpart 0))
+(defun COMPLEX (realpart &optional imagpart)
+  (setq imagpart (or imagpart 0))
+  (check-real realpart)
+  (check-real imagpart)
   (cond
-    ((floatp realpart)
-     (setq imagpart (float imagpart)))
-    ((floatp imagpart)
-     (setq realpart (float realpart))))
-  (if (eq imagpart 0)
-      realpart
-      (vector 'COMPLEX realpart imagpart)))
+    ((or (floatp realpart) (floatp imagpart))
+     (vector 'COMPLEX (FLOAT realpart) (FLOAT imagpart)))
+    ((eq imagpart 0)
+     realpart)
+    (t
+     (vector 'COMPLEX realpart imagpart))))
 
 (defun COMPLEXP (object)
-  (vector-and-typep object 'COMPLEX))
+  (truth (vector-and-typep object 'COMPLEX)))
 
 (defun CONJUGATE (num)
-  (vector 'COMPLEX (REALPART num) (cl:- (IMAGPART num))))
+  (cond
+    ((COMPLEXP num)
+     (vector 'COMPLEX (complex-real num) (cl:- (complex-imag num))))
+    (t
+     (check-number num)
+     num)))
 
 (defun PHASE (num)
-  (ATAN (IMAGPART num) (REALPART num)))
+  (cond
+    ((COMPLEXP num)
+     (atan (FLOAT (complex-imag num)) (FLOAT (complex-real num))))
+    ((MINUSP num)
+     PI)
+    (t
+     0.0)))
 
 (defun REALPART (num)
-  (if (COMPLEXP num)
-      (complex-real num)
-      num))
+  (cond
+    ((COMPLEXP num)
+     (complex-real num))
+    (t
+     (check-number num)
+     num)))
 
 (defun IMAGPART (num)
-  (if (COMPLEXP num)
-      (complex-imag num)
-      0))
+  (cond
+    ((COMPLEXP num)
+     (complex-imag num))
+    ((floatp num)
+     (* 0 num))
+    (t
+     (check-number num)
+     0)))
 
 (defun UPGRADED-COMPLEX-PART-TYPE (typespec &optional env)
   'REAL)
 
 (defun REALP (num)
-  (or (RATIONALP num) (floatp num)))
+  (truth (or (numberp num) (ratiop num))))
 
 (defun make-ratio (num den)
-  (unless (INTEGERP num)
-    (type-error num 'INTEGER))
-  (unless (INTEGERP den)
-    (type-error den 'INTEGER))
-  (when (ZEROP den)
-    (ERROR 'DIVISION-BY-ZERO))
-  (if (and (not native-bignum-arithmetic-p)
-           (eq num MOST-NEGATIVE-FIXNUM) (eq den -1))
-      (vector 'BIGNUM MOST-NEGATIVE-FIXNUM 0)
-      (let* ((gcd (GCD num den))
-	     (num (integer-truncate num gcd))
-	     (den (integer-truncate den gcd)))
-	(cl:values
-	 (cond
-	   ((eq den 1)
-	    num)
-	   ((MINUSP den)
-	    (vector 'RATIO (cl:- num) (cl:- den)))
-	   (t
-	    (vector 'RATIO num den)))))))
+  "The rational number NUM / DEN, for integers NUM and DEN."
+  (check-integer num)
+  (check-integer den)
+  (when (eq den 0)
+    (arithmetic-error 'DIVISION-BY-ZERO '/ num den))
+  (let ((gcd (binary-gcd num den)))
+    (when (< den 0)
+      (setq gcd (- gcd)))
+    (unless (eq gcd 1)
+      (setq num (/ num gcd)
+	    den (/ den gcd)))
+    (if (eq den 1)
+	num
+	(vector 'RATIO num den))))
 
 (defun ratiop (num)
   (vector-and-typep num 'RATIO))
 
 (defun NUMERATOR (num)
-  (if (ratiop num)
-      (ratio-num num)
-      num))
+  (cond
+    ((integerp num)	num)
+    ((ratiop num)	(ratio-num num))
+    (t			(type-error num 'RATIONAL))))
 
 (defun DENOMINATOR (num)
-  (if (ratiop num)
-      (ratio-den num)
-      1))
+  (cond
+    ((integerp num)	1)
+    ((ratiop num)	(ratio-den num))
+    (t			(type-error num 'RATIONAL))))
 
 (defun RATIONAL (num)
   (cond
     ((floatp num)
-     (MULTIPLE-VALUE-BIND (significand exp sign) (INTEGER-DECODE-FLOAT num)
-       (let ((numerator (* significand sign)))
-         (if (minusp exp)
-             (make-ratio numerator (ASH 1 (- exp)))
-           (ASH numerator exp)))))
-    ((RATIONALP num)
-     num)
+     (let* ((parts (signed-float-parts num))
+	    (exponent (cdr parts)))
+       (if (minusp exponent)
+	   (make-ratio (car parts) (ash 1 (- exponent)))
+	   (ash (car parts) exponent))))
     (t
-     (type-error num 'REAL))))
-
-(defun* RATIONALIZE (num)
-  (cond
-    ((floatp num)
-     ;; Algorithm from Gareth McCaughan.
-     (let ((p 0) (q 1) (r 1) (s 0))
-       (while (binary< s max-rationalize-denominator)
-	 (MULTIPLE-VALUE-BIND (intpart fracpart) (FLOOR num)
-	   (setq p (prog1 r
-		     (setq r (binary+ p (binary* intpart r)))))
-	   (setq q (prog1 s
-		     (setq s (binary+ q (binary* intpart s)))))
-	   (when (< fracpart 1e-14)
-	     (return-from RATIONALIZE (cl:values (make-ratio r s))))
-	   (setq num (binary/ 1 fracpart))))
-       (cl:values (make-ratio p q))))
-    ((RATIONALP num)
-     num)
-    (t
-     (type-error num 'REAL))))
-
-(defun RATIONALP (num)
-  (or (INTEGERP num) (ratiop num)))
-
-(defun ASH (num shift)
-  (cond
-    ((ZEROP shift)
-     num)
-    ((MINUSP shift)
-     (cond
-       ((integerp num)
-	(ash num shift))
-       ((bignump num)
-	(let ((new (copy-sequence num)))
-	  (while (MINUSP shift)
-	    (shift-right new)
-	    (incf shift))
-	  (canonical-bignum new)))
-       (t
-	(error "error"))))
-    (t
-     (while (> shift 0)
-       (setq num (binary+ num num)
-	     shift (1- shift)))
+     (check-real num)
      num)))
 
-(defun shift-right (num)
-  (let ((i (1- (length num)))
-	(first t)
-	(carry 0))
-    (while (plusp i)
-      (let ((n (aref num i)))
-	(aset num i (if first
-			(ash n -1)
-			(logior (lsh n -1) (ash carry (1- fixnum-bits)))))
-	(setq carry (logand n 1)
-	      first nil))
-      (decf i))))
+(defun simplest-rational (n1 d1 n2 d2)
+  "The rational with the smallest denominator strictly between the positive
+fractions N1/D1 and N2/D2."
+  (let ((integer (/ n1 d1)))
+    (if (< (* (1+ integer) d2) n2)
+	(1+ integer)
+	;; The integer parts are equal, or N2/D2 is the next integer.
+	(let ((n1 (- n1 (* integer d1)))
+	      (n2 (- n2 (* integer d2))))
+	  (if (eq n1 0)
+	      ;; Find the smallest N for which 1/N is less than N2/D2.
+	      (make-ratio (1+ (* integer (1+ (/ d2 n2)))) (1+ (/ d2 n2)))
+	      (binary+ integer
+		       (binary/ 1 (simplest-rational d2 n2 d1 n1))))))))
+
+(defun RATIONALIZE (num)
+  (cond
+    ((floatp num)
+     (let* ((parts (signed-float-parts num))
+	    (significand (abs (car parts)))
+	    (exponent (cdr parts)))
+       (cond
+	 ((eq significand 0)
+	  0)
+	 ((>= exponent 0)
+	  (ash (car parts) exponent))
+	 (t
+	  ;; Every number nearer than half a unit in the last place is
+	  ;; rounded to the same float.  Below a power of two, the unit is
+	  ;; half as large.
+	  (let* ((den (ash 1 (- 2 exponent)))
+		 (n (* 4 significand))
+		 (result (simplest-rational
+			  (- n (if (= significand 4503599627370496) 1 2)) den
+			  (+ n 2) den)))
+	    (if (< num 0) (cl:- result) result))))))
+    (t
+     (check-real num)
+     num)))
+
+(defun RATIONALP (num)
+  (truth (or (integerp num) (ratiop num))))
+
+(defun ASH (num shift)
+  (check-integer num)
+  (check-integer shift)
+  (ash num shift))
 
 (defun INTEGER-LENGTH (num)
-  (when (MINUSP num)
-    (setq num (LOGNOT num)))
-  (cond
-    ((eq num 0)		0)
-    ((integerp num)	(1+ (logb num)))
-    ((bignump num)	(let* ((len (1- (length num)))
-			       (last (aref num len)))
-			  (+ (* fixnum-bits (1- len))
-			     (if (zerop last)
-				 0
-				 (1+ (logb last))))))
-    (t			(type-error num 'INTEGER))))
-
-(defun bignump (num)
-  (vector-and-typep num 'BIGNUM))
+  (check-integer num)
+  (when (< num 0)
+    (setq num (lognot num)))
+  (if (eq num 0)
+      0
+      (1+ (logb num))))
 
 (defun INTEGERP (num)
-  (or (integerp num) (bignump num)))
+  (truth (integerp num)))
 
-(cl:defun PARSE-INTEGER (string &KEY (START 0) (END (LENGTH string))
-			             (RADIX 10) JUNK-ALLOWED)
-  (let ((sign 1)
-	(integer 0)
-	(i START)
-	char digit)
-    (catch 'PARSE-INTEGER
-      (while (whitespacep (CHAR string i))
-	(incf i)
-	(when (= i END)
-	  (if JUNK-ALLOWED
-	      (throw 'PARSE-INTEGER (cl:values nil i))
-	      (ERROR 'PARSE-ERROR))))
-      (setq char (CHAR string i))
-      (when (FIND char "+-")
-	(when (ch= char 45)
+(cl:defun PARSE-INTEGER (string &KEY (START 0) END (RADIX 10) JUNK-ALLOWED)
+  (let* ((string (el-string string))
+	 (length (length string))
+	 (end (or END length))
+	 (i START)
+	 (sign 1)
+	 (integer nil)
+	 digit)
+    (unless (and (integerp START) (integerp end) (<= 0 START end length))
+      (ERROR "~S and ~S don't delimit a part of ~S." START end string))
+    (cl-flet ((skip-whitespace ()
+		(while (and (< i end) (memq (aref string i) '(32 9 10 12 13)))
+		  (incf i))))
+      (skip-whitespace)
+      (when (and (< i end) (memq (aref string i) '(43 45)))
+	(when (eq (aref string i) 45)
 	  (setq sign -1))
-	(incf i)
-	(when (= i END)
-	  (if JUNK-ALLOWED
-	      (throw 'PARSE-INTEGER (cl:values nil i))
-	      (ERROR 'PARSE-ERROR)))
-	(setq char (CHAR string i)))
-      (unless (DIGIT-CHAR-P char RADIX)
-	(if JUNK-ALLOWED
-	    (throw 'PARSE-INTEGER (cl:values nil i))
-	    (ERROR 'PARSE-ERROR)))
-      (while (setq digit (DIGIT-CHAR-P char RADIX))
-	(setq integer (cl:+ (cl:* integer RADIX) digit))
-	(incf i)
-	(when (= i END)
-	  (throw 'PARSE-INTEGER (cl:values (cl:* sign integer) i)))
-	(setq char (CHAR string i)))
-      (if JUNK-ALLOWED
-	  (cl:values (cl:* sign integer) i)
-	  (do ((i i (1+ i)))
-	      ((= i END)
-	       (cl:values (cl:* sign integer) i))
-	    (unless (whitespacep (CHAR string i))
-	      (ERROR 'PARSE-ERROR)))))))
+	(incf i))
+      (while (and (< i end)
+		  (setq digit (DIGIT-CHAR-P (CODE-CHAR (aref string i)) RADIX)))
+	(setq integer (+ (* (or integer 0) RADIX) digit))
+	(incf i))
+      (unless JUNK-ALLOWED
+	(skip-whitespace)
+	(when (or (null integer) (< i end))
+	  (ERROR 'PARSE-ERROR)))
+      (cl:values (and integer (* sign integer)) i))))
 
 (DEFCONSTANT BOOLE-1		 1)
 (DEFCONSTANT BOOLE-2		 2)
@@ -1102,7 +1070,9 @@
 (DEFCONSTANT BOOLE-XOR		16)
 
 (defun BOOLE (op integer1 integer2)
-  (ecase op
+  (check-integer integer1)
+  (check-integer integer2)
+  (case op
     (1	integer1)
     (2	integer2)
     (3	(LOGAND integer1 integer2))
@@ -1118,99 +1088,33 @@
     (13	(LOGORC1 integer1 integer2))
     (14	(LOGORC2 integer1 integer2))
     (15	-1)
-    (16	(LOGXOR integer1 integer2))))
-    
+    (16	(LOGXOR integer1 integer2))
+    (t	(type-error op '(INTEGER 1 16)))))
+
 (defun LOGNOT (num)
-  (cond
-    ((integerp num)
-     (lognot num))
-    ((bignump num)
-     ;; TODO: may need one more element in result.
-     (let ((new (make-vector (length num) 'BIGNUM)))
-       (dotimes (i (1- (length num)))
-	 (aset new (1+ i) (lognot (aref num (1+ i)))))
-       new))
-    (t
-     (type-error num 'INTEGER))))
+  (check-integer num)
+  (lognot num))
 
 (defun LOGAND (&rest numbers)
-  (reduce #'binary-logand numbers :initial-value -1))
-
-(defun binary-logand (x y)
-  (cond
-    ((and (integerp x) (integerp y))
-     (logand x y))
-    ((and (bignump x) (integerp y))
-     (if (minusp y)
-	 (let ((new (copy-sequence x)))
-	   (aset new 1 (logand (aref x 1) y))
-	   new)
-	 (logand (aref x 1) y)))
-    ((and (bignump y) (integerp x))
-     (if (minusp x)
-	 (let ((new (copy-sequence y)))
-	   (aset new 1 (logand (aref y 1) x))
-	   new)
-	 (logand (aref y 1) x)))
-    ((and (bignump x) (bignump y))
-     (bignum-logand x y))
-    (t
-     (unless (INTEGERP x)
-       (type-error x 'INTEGER))
-     (type-error y 'INTEGER))))
-
-(defun bignum-logand (x y)
-  (setq x (bignum-list x))
-  (setq y (bignum-list y))
-  (when (< (length x) (length y))
-    (psetq x y y x))
-  (when (< (length y) (length x))
-    (setq y (nreverse y))
-    (while (< (length y) (length x))
-      (push (if (MINUSP (first y)) -1 0) y))
-    (setq y (nreverse y)))
-  (canonical-bignum (MAPCAR (lambda (n m) (logand n m)) x y)))
+  (mapc #'check-integer numbers)
+  (apply #'logand numbers))
 
 (defun LOGIOR (&rest numbers)
-  (reduce #'binary-logior numbers :initial-value 0))
+  (mapc #'check-integer numbers)
+  (apply #'logior numbers))
 
-(defun binary-logior (x y)
-  (cond
-    ((and (integerp x) (integerp y))
-     (logior x y))
-    ((and (bignump x) (integerp y))
-     (if (minusp y)
-	 (logior (aref x 1) y)
-	 (let ((new (copy-sequence x)))
-	   (aset new 1 (logior (aref x 1) y))
-	   new)))
-    ((and (bignump y) (integerp x))
-     (if (minusp x)
-	 (logior (aref y 1) x)
-	 (let ((new (copy-sequence y)))
-	   (aset new 1 (logior (aref y 1) x))
-	   new)))
-    ((and (bignump x) (bignump y))
-     (bignum-logior x y))
-    (t
-     (unless (INTEGERP x)
-       (type-error x 'INTEGER))
-     (type-error y 'INTEGER))))
+(defun LOGXOR (&rest numbers)
+  (mapc #'check-integer numbers)
+  (apply #'logxor numbers))
 
-(defun bignum-logior (x y)
-  (setq x (bignum-list x))
-  (setq y (bignum-list y))
-  (when (< (length x) (length y))
-    (psetq x y y x))
-  (when (< (length y) (length x))
-    (setq y (nreverse y))
-    (while (< (length y) (length x))
-      (push (if (MINUSP (first y)) -1 0) y))
-    (setq y (nreverse y)))
-  (canonical-bignum (MAPCAR (lambda (n m) (logior n m)) x y)))
+(defun LOGEQV (&rest numbers)
+  (let ((result -1))
+    (dolist (num numbers result)
+      (check-integer num)
+      (setq result (lognot (logxor result num))))))
 
 (defun LOGNAND (x y)
-  (LOGNOT (LOGAND x y)))
+  (lognot (LOGAND x y)))
 
 (defun LOGANDC1 (x y)
   (LOGAND (LOGNOT x) y))
@@ -1219,7 +1123,7 @@
   (LOGAND x (LOGNOT y)))
 
 (defun LOGNOR (x y)
-  (LOGNOT (LOGIOR x y)))
+  (lognot (LOGIOR x y)))
 
 (defun LOGORC1 (x y)
   (LOGIOR (LOGNOT x) y))
@@ -1227,86 +1131,18 @@
 (defun LOGORC2 (x y)
   (LOGIOR x (LOGNOT y)))
 
-(defun LOGEQV (&rest numbers)
-  (LOGNOT (apply #'LOGXOR numbers)))
-
-(defun LOGXOR (&rest numbers)
-  (reduce #'binary-logxor numbers :initial-value 0))
-
-(defun binary-logxor (x y)
-  (cond
-    ((and (integerp x) (integerp y))
-     (logxor x y))
-    ((and (bignump x) (integerp y))
-     (let ((new (copy-sequence x)))
-       (aset new 1 (logxor (aref x 1) y))
-       (when (minusp y)
-	 (dotimes (i (- (length x) 2))
-	   (aset new (+ i 2) (lognot (aref new (+ i 2))))))
-       new))
-    ((and (bignump y) (integerp x))
-     (let ((new (copy-sequence y)))
-       (aset new 1 (logior (aref y 1) x))
-       (when (minusp x)
-	 (dotimes (i (- (length y) 2))
-	   (aset new (+ i 2) (lognot (aref new (+ i 2))))))
-       new))
-    ((and (bignump x) (bignump y))
-     (bignum-logxor x y))
-    (t
-     (unless (INTEGERP x)
-       (type-error x 'INTEGER))
-     (type-error y 'INTEGER))))
-
-(defun bignum-logxor (x y)
-  (setq x (bignum-list x))
-  (setq y (bignum-list y))
-  (when (< (length x) (length y))
-    (psetq x y y x))
-  (when (< (length y) (length x))
-    (setq y (nreverse y))
-    (while (< (length y) (length x))
-      (push (if (MINUSP (first y)) -1 0) y))
-    (setq y (nreverse y)))
-  (canonical-bignum (MAPCAR (lambda (n m) (logxor n m)) x y)))
-
-
 (defun LOGBITP (index integer)
-  (unless (and (INTEGERP index) (not (MINUSP index)))
-    (type-error index '(INTEGER 0 *)))
-  (unless (INTEGERP integer)
-    (type-error integer 'INTEGER))
-  (cond
-    ((bignump index) (MINUSP integer))
-    ((integerp integer)
-     (not (zerop (logand 1 (ash integer (- index))))))
-    (t
-     (if (>= index (* fixnum-bits (1- (length integer))))
-	 (MINUSP integer)
-	 (let ((i (1+ (/ index fixnum-bits)))
-	       (j (% index fixnum-bits)))
-	   (not (zerop (logand (aref integer i) (ash 1 j)))))))))
-
-(defconst max-rationalize-denominator (exact-expt 2 52))
+  (unless (and (integerp index) (>= index 0))
+    (type-error index '(INTEGER 0)))
+  (check-integer integer)
+  (truth (eq (logand 1 (ash integer (- index))) 1)))
 
 (defun LOGCOUNT (num)
-  (when (MINUSP num)
-    (setq num (cl:- num)))
-  (let ((len 0))
-    (cond
-      ((integerp num)
-       (dotimes (i fixnum-bits)
-	 (when (LOGBITP i num)
-	   (incf len))))
-      (t
-       (dotimes (i (1- (length num)))
-	 (dotimes (j fixnum-bits)
-	   (when (LOGBITP i num)
-	     (incf len))))))
-    len))
+  (check-integer num)
+  (logcount num))
 
 (defun LOGTEST (num1 num2)
-  (NOT (ZEROP (LOGAND num1 num2))))
+  (truth (not (eq (LOGAND num1 num2) 0))))
 
 (defun BYTE (size pos)
   (list size pos))
@@ -1322,29 +1158,37 @@
 	  (MASK-FIELD bytespec newbyte)))
 
 (defun DPB (newbyte bytespec integer)
-  (let ((mask (cl:1- (ASH 1 (BYTE-SIZE bytespec)))))
-    (LOGIOR (LOGANDC2 integer (ASH mask (BYTE-POSITION bytespec)))
-	    (ASH (LOGAND newbyte mask) (BYTE-POSITION bytespec)))))
+  (check-integer newbyte)
+  (check-integer integer)
+  (let ((mask (1- (ash 1 (BYTE-SIZE bytespec))))
+	(position (BYTE-POSITION bytespec)))
+    (logior (logand integer (lognot (ash mask position)))
+	    (ash (logand newbyte mask) position))))
 
 (defun LDB (bytespec integer)
-  (LOGAND (ASH integer (cl:- (BYTE-POSITION bytespec)))
-	  (cl:1- (ASH 1 (BYTE-SIZE bytespec)))))
+  (check-integer integer)
+  (logand (ash integer (- (BYTE-POSITION bytespec)))
+	  (1- (ash 1 (BYTE-SIZE bytespec)))))
 
-(DEFINE-SETF-EXPANDER LDB (bytespec integer)
+(defun byte-setf-expansion (bytespec integer reader writer env)
+  "The setf expansion of the place (READER BYTESPEC INTEGER).  WRITER
+returns an updated integer."
   (MULTIPLE-VALUE-BIND (temps values variables setter getter)
-      (GET-SETF-EXPANSION integer nil) ;TODO: environment
-    (let ((byte (gensym))
-	  (value (gensym)))
-      (values (cons byte temps)
-	      (cons bytespec values)
-	      (list value)
-	      `(let ((,(first variables) (DPB ,value ,byte ,getter)))
-		,setter
-		,value)
-	      `(LDB ,byte ,getter)))))
+      (GET-SETF-EXPANSION integer env)
+    (with-gensyms (byte value)
+      (cl:values (cons byte temps)
+		 (cons bytespec values)
+		 (list value)
+		 `(LET ((,(first variables) (,writer ,value ,byte ,getter)))
+		    ,setter
+		    ,value)
+		 `(,reader ,byte ,getter)))))
+
+(DEFINE-SETF-EXPANDER LDB (bytespec integer &environment env)
+  (byte-setf-expansion bytespec integer 'LDB 'DPB env))
 
 (defun LDB-TEST (bytespec integer)
-  (NOT (ZEROP (LDB bytespec integer))))
+  (truth (not (eq (LDB bytespec integer) 0))))
 
 (defun MASK-FIELD (bytespec integer)
   (LOGAND integer (DPB -1 bytespec 0)))
@@ -1353,35 +1197,22 @@
 
 (DEFCONSTANT MOST-NEGATIVE-FIXNUM most-negative-fixnum)
 
-(DEFINE-SETF-EXPANDER MASK-FIELD (bytespec integer)
-  (MULTIPLE-VALUE-BIND (temps values variables setter getter)
-      (GET-SETF-EXPANSION integer nil) ;TODO: &environment
-    (let ((byte (gensym))
-	  (value (gensym)))
-    (values (cons byte temps)
-	    (cons bytespec values)
-	    (list value)
-	    `(let ((,(first variables) (DEPOSIT-FIELD ,value ,byte ,getter)))
-	      ,setter
-	      ,value)
-	    `(MASK-FIELD ,byte ,getter)))))
+(DEFINE-SETF-EXPANDER MASK-FIELD (bytespec integer &environment env)
+  (byte-setf-expansion bytespec integer 'MASK-FIELD 'DEPOSIT-FIELD env))
 
 (defun DECODE-FLOAT (float)
-  (unless (floatp float)
-    (type-error float 'FLOAT))
+  (check-float float)
   (let ((parts (frexp (abs float))))
     (cl:values (car parts) (cdr parts) (copysign 1.0 float))))
 
 (defun SCALE-FLOAT (float integer)
-  (unless (floatp float)
-    (type-error float 'FLOAT))
+  (check-float float)
   (unless (INTEGERP integer)
     (type-error integer 'INTEGER))
   (ldexp float integer))
 
 (defun FLOAT-RADIX (float)
-  (unless (floatp float)
-    (type-error float 'FLOAT))
+  (check-float float)
   2)
 
 (cl:defun FLOAT-SIGN (float1 &OPTIONAL (float2 1.0))
@@ -1392,46 +1223,54 @@
   (copysign float2 float1))
 
 (defun FLOAT-DIGITS (float)
-  (unless (floatp float)
-    (type-error float 'FLOAT))
+  (check-float float)
   53)
 
 (defun FLOAT-PRECISION (float)
-  (unless (floatp float)
-    (type-error float 'FLOAT))
+  (check-float float)
   (if (zerop float)
       0
     (min 53 (+ (cdr (frexp float)) 1074))))
 
 (defun INTEGER-DECODE-FLOAT (float)
-  (unless (floatp float)
-    (type-error float 'FLOAT))
-  (let ((sign (if (minusp (copysign 1.0 float)) -1 1)))
-    (if (zerop float)
-        (cl:values 0 0 sign)
-      (let ((exponent (max -1074 (- (cdr (frexp float)) 53))))
-        (cl:values (truncate (ldexp (abs float) (- exponent))) exponent sign)))))
+  (check-float float)
+  (let ((parts (float-parts float)))
+    (cl:values (car parts) (cdr parts)
+	       (if (minusp (copysign 1.0 float)) -1 1))))
 
-(defun bignum-float (num)
-  (do ((i 1 (1+ i))
-       (w 1.0 (* w two^fixnum-bits))
-       (x 0.0)
-       (len (1- (length num))))
-      ((eq i len)
-       (+ x (* w (aref num i))))
-    (let ((y (aref num i)))
-      (incf x (* w (if (minusp y) (+ two^fixnum-bits y) y))))))
+(defun ratio-float (num den)
+  "The float nearest to NUM / DEN, for integers NUM and DEN > 0."
+  (if (eq num 0)
+      0.0
+      ;; Make a quotient which has more bits than the result, but fewer when
+      ;; the result is denormalized, so that rounding happens only once.
+      (let* ((shift (min 1076 (- (+ 60 (INTEGER-LENGTH den))
+				 (INTEGER-LENGTH num))))
+	     (n (if (> shift 0) (ash (abs num) shift) (abs num)))
+	     (d (if (< shift 0) (ash den (- shift)) den))
+	     (quotient (/ n d))
+	     (float (ldexp (float (if (eq (% n d) 0)
+				      quotient
+				      (logior quotient 1)))
+			   (- shift))))
+	(when (= float 1.0e+INF)
+	  (arithmetic-error 'FLOATING-POINT-OVERFLOW 'FLOAT
+			    (make-ratio num den)))
+	(if (< num 0) (- float) float))))
 
 (defun FLOAT (num &optional prototype)
+  (when prototype
+    (check-float prototype))
   (cond
-    ((integerp num)
-     (float num))
     ((floatp num)
      num)
+    ((integerp num)
+     (let ((float (float num)))
+       (unless (float-finite-p float)
+	 (arithmetic-error 'FLOATING-POINT-OVERFLOW 'FLOAT num))
+       float))
     ((ratiop num)
-     (/ (FLOAT (NUMERATOR num)) (FLOAT (DENOMINATOR num))))
-    ((bignump num)
-     (bignum-float num))
+     (ratio-float (ratio-num num) (ratio-den num)))
     (t
      (type-error num 'REAL))))
 

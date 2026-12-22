@@ -42,7 +42,7 @@ Mapping from Emacs Lisp object types to Common Lisp object types:
 | cons                 | cons             |
 | float                | single-float     |
 | hash-table           | hash-table       |
-| integer              | fixnum           |
+| integer              | integer          |
 | string               | simple-string    |
 | subr                 | compiled-function |
 | symbol               | symbol           |
@@ -51,20 +51,29 @@ Mapping from Emacs Lisp object types to Common Lisp object types:
 Common Lisp objects represented by Emacs Lisp vectors:
 
 ```
-bignum                  [BIGNUM <n0> <n1> ...]
 ratio                   [RATIO <numerator> <denominator>]
 complex                 [COMPLEX <realpart> <imagpart>]
 character               [CHARACTER <code>]
-string                  [STRING <size> <string> <offset> <fill-pointer>]
-char-array              [char-array <dimensions> <elements> <offset>]
-bit-vector              [BIT-VECTOR <size> <elements> <offset> <fill-pointer>]
-bit-array               [bit-array <dimensions> <elements> <offset>]
 simple-vector           [SIMPLE-VECTOR <elt> ...]
-vector                  [VECTOR <size> <elements> <offset> <fill-pointer>]
-array                   [ARRAY <dimensions> <elements> <offset>]
+other vectors           [<tag> <size> <storage> <offset> <fill-pointer> <adjustable>]
+other arrays            [<tag> <dimensions> <storage> <offset> nil <adjustable>]
 interpreted-function    [INTERPRETED-FUNCTION <fn> <env> <name>]
 instance of class C     [C <slot> ...]
 ```
+
+The tag of an array tells its rank and element type:
+
+| Element type | Vector     | Other rank |
+|--------------|------------|------------|
+| t            | VECTOR     | ARRAY      |
+| character    | STRING     | char-array |
+| bit          | BIT-VECTOR | bit-array  |
+| nil          | nil-vector | nil-array  |
+
+The storage is an Emacs Lisp vector, string or bool-vector with the
+elements in row-major order, and the offset is nil.  In a displaced array,
+the storage is the Common Lisp array it's displaced to, and the offset is
+an index into that.
 
 ## Known limitations
 

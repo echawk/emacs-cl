@@ -282,7 +282,24 @@
 ;; 	      (t (ERROR "No match for ~S in ~S." ,value ',name))))))
      ',name))
 
-(define-case subtypecase :test #'SUBTYPEP)
+;;; SUBTYPEP takes milliseconds, so answer for the usual sequence types here.
+(defconst sequence-supertypes
+  '((LIST		LIST SEQUENCE T)
+    (VECTOR		VECTOR SEQUENCE T)
+    (SIMPLE-VECTOR	VECTOR SEQUENCE T)
+    (STRING		STRING VECTOR SEQUENCE T)
+    (SIMPLE-STRING	STRING VECTOR SEQUENCE T)
+    (BIT-VECTOR		BIT-VECTOR VECTOR SEQUENCE T)
+    (SIMPLE-BIT-VECTOR	BIT-VECTOR VECTOR SEQUENCE T))
+  "Maps types to those of the types used in `subtypecase' that include them.")
+
+(defun case-subtypep (type clause-type)
+  (let ((supertypes (and (symbolp type) (assq type sequence-supertypes))))
+    (if supertypes
+	(memq clause-type (rest supertypes))
+	(SUBTYPEP type clause-type))))
+
+(define-case subtypecase :test #'case-subtypep)
 
 ;; (defmacro with-collector (name &rest body)
 ;;   (with-gensyms (result end)

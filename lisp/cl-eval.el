@@ -676,6 +676,8 @@ known as a CL condition."
        '(PROGRAM-ERROR))
       ((file-error file-missing file-already-exists permission-denied)
        (list 'FILE-ERROR (kw PATHNAME) (car (last args))))
+      ((arith-error)
+       '(DIVISION-BY-ZERO))
       ((error)
        (list "~A." (first args)))
       ((excessive-lisp-nesting excessive-variable-binding)

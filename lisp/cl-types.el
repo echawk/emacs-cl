@@ -29,18 +29,10 @@
      (ERROR 'SIMPLE-TYPE-ERROR
 	    (kw format) "~S can't be coerced to type ~S."
 	    (kw args) (list object type)))
-    ((cl:values (SUBTYPEP type 'SEQUENCE))
-     (when (consp type)
-       (let ((n (second type)))
-	 (when (and (eq (first type) 'ARRAY)
-		    (listp n))
-	   (unless (eql (length n) 1)
-	     (ERROR 'TYPE-ERROR))
-	   (setq n (first n)))
-	 (unless (or (eq n star)
-		     (eql n (LENGTH object)))
-	   (ERROR 'TYPE-ERROR))))
-     (MAP type #'IDENTITY object))
+    ;; Handle the common types before those that need SUBTYPEP, which is slow.
+    ((and (memq type '(FLOAT SHORT-FLOAT SINGLE-FLOAT DOUBLE-FLOAT LONG-FLOAT))
+	  (REALP object))
+     (FLOAT object))
     ((eq type 'CHARACTER)
      (CHARACTER object))
     ((or (eq type 'COMPLEX) (equal type (list 'COMPLEX star)))
@@ -52,6 +44,20 @@
      (let ((part-type (second type)))
        (COMPLEX (COERCE (REALPART object) part-type)
                 (COERCE (IMAGPART object) part-type))))
+    ((or (memq type '(LIST VECTOR SIMPLE-VECTOR STRING SIMPLE-STRING
+		      BIT-VECTOR SIMPLE-BIT-VECTOR))
+	 (cl:values (SUBTYPEP type 'SEQUENCE)))
+     (when (consp type)
+       (let ((n (second type)))
+	 (when (and (eq (first type) 'ARRAY)
+		    (listp n))
+	   (unless (eql (length n) 1)
+	     (ERROR 'TYPE-ERROR))
+	   (setq n (first n)))
+	 (unless (or (eq n star)
+		     (eql n (LENGTH object)))
+	   (ERROR 'TYPE-ERROR))))
+     (MAP type #'IDENTITY object))
     ((cl:values (SUBTYPEP type 'FLOAT))
      (FLOAT object))
     ((eq type 'FUNCTION)
@@ -146,7 +152,7 @@ although ERROR's own TYPEP predicate only knows the built-in conditions."
 
 (defun expand-type (orig-type env)
   (if (classp orig-type)
-      (clos-call "CLASS-NAME" orig-type)
+      (expand-type (clos-call "CLASS-NAME" orig-type) env)
       (let* ((type (ensure-list orig-type))
 	     (fn (gethash (first type) *deftype-expanders*)))
 	(if fn
@@ -164,7 +170,7 @@ although ERROR's own TYPEP predicate only knows the built-in conditions."
 
 (cl:deftype BASE-STRING (&optional n)
   (unless n (setq n star))
-  `(STRING ,n))
+  `(ARRAY CHARACTER (,n)))
 
 (cl:deftype BIGNUM ()
   '(AND INTEGER (NOT FIXNUM)))
@@ -242,7 +248,7 @@ although ERROR's own TYPEP predicate only knows the built-in conditions."
 
 (cl:deftype SIMPLE-BASE-STRING (&optional n)
   (unless n (setq n star))
-  `(SIMPLE-STRING ,n))
+  `(SIMPLE-ARRAY CHARACTER (,n)))
 
 (cl:deftype SIMPLE-BIT-VECTOR (&optional n)
   (unless n (setq n star))
@@ -301,19 +307,19 @@ although ERROR's own TYPEP predicate only knows the built-in conditions."
        (cons		'CONS)
        (float		'SINGLE-FLOAT)
        (hash-table	'HASH-TABLE)
-       (integer		(if (minusp object)
-			    'FIXNUM
-			    `(INTEGER 0 ,MOST-POSITIVE-FIXNUM)))
+       (integer
+	(cond
+	  ((< object most-negative-fixnum)	'BIGNUM)
+	  ((< object 0)				'FIXNUM)
+	  ((<= object most-positive-fixnum)	`(INTEGER 0 ,MOST-POSITIVE-FIXNUM))
+	  (t			`(INTEGER ,(1+ MOST-POSITIVE-FIXNUM)))))
        (string		`(SIMPLE-STRING ,(length object)))
        (symbol		(if (eq (SYMBOL-PACKAGE object) *keyword-package*)
 			    'KEYWORD
 			    'SYMBOL))
        (vector
-	(case (aref object 0)
+	(case (if (> (length object) 0) (aref object 0))
 	  (ARRAY	`(ARRAY T ,(array-dims object)))
-	  (BIGNUM	(if (MINUSP object)
-			    'BIGNUM
-			    `(INTEGER ,(binary+ MOST-POSITIVE-FIXNUM 1))))
 	  (bit-array	`(ARRAY BIT ,(array-dims object)))
 	  (BIT-VECTOR	`(BIT-VECTOR ,(vector-size object)))
 	  (char-array	`(ARRAY CHARACTER ,(array-dims object)))
@@ -324,6 +330,8 @@ although ERROR's own TYPEP predicate only knows the built-in conditions."
 	  (RATIO	'RATIO)
 	  (SIMPLE-VECTOR
 			`(SIMPLE-VECTOR ,(1- (length object))))
+	  (nil-array	`(ARRAY nil ,(array-dims object)))
+	  (nil-vector	`(VECTOR nil ,(vector-size object)))
 	  (STRING	`(STRING ,(vector-size object)))
 	  (VECTOR	`(VECTOR T ,(vector-size object)))
 	  (t		(aref object 0))))
