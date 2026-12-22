@@ -76,6 +76,24 @@ Emacs calls signal-host-error (lisp/cl-eval.el) for each host error, which
 makes it a Common Lisp condition. Code that calls a host library with its
 own error handling should be wrapped in with-host-errors.
 
+The sequence functions (lisp/cl-sequences.el) and those of the conses
+chapter that take :KEY, :TEST or a predicate share a few helpers. item-test,
+predicate-test and comparison turn these arguments into Emacs Lisp
+functions once per call, and scan-sequence visits the elements. Use them
+rather than ELT and FUNCALL in a loop.
+
+A native stream (lisp/cl-streams.el) holds the functions that read or write
+one character or byte. input-stream and output-stream find the stream that
+does the work for a designator, synonym or two-way stream, and check that
+it's open. An open file's contents are in a buffer, which CLOSE and
+FINISH-OUTPUT write to the file. Files have no versions, so OPEN signals an
+error by default if an output file exists, whatever the pathname's version,
+and :NEW-VERSION is the same as :SUPERSEDE. Elements of binary files that
+are wider than a byte start with the least significant byte.
+
+Name conflicts between packages signal a SIMPLE-PACKAGE-ERROR with a CONTINUE
+restart, which generally keeps the symbol that was accessible before.
+
 SICL library candidates
 -----------------------
 
