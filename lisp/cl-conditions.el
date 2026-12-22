@@ -79,14 +79,16 @@
 (defun condition (datum args default-type)
   (cond
     ((TYPEP datum 'CONDITION)
+     (when args
+       (type-error args 'NULL))
      datum)
-    ((symbolp datum)
+    ((or (symbolp datum) (classp datum))
      (apply #'MAKE-CONDITION datum args))
-    ((STRINGP datum)
-     ;; TODO: (kw FORMAT-CONTROL) and (kw FORMAT-ARGUMENTS)
-     (MAKE-CONDITION default-type (kw format) datum (kw args) args))
+    ((or (STRINGP datum) (FUNCTIONP datum))
+     (MAKE-CONDITION default-type (kw FORMAT-CONTROL) datum
+		     (kw FORMAT-ARGUMENTS) args))
     (t
-     (ERROR "Invalid condition designator: ~S ~S."))))
+     (type-error datum '(OR CONDITION SYMBOL STRING FUNCTION)))))
 
 (defun ERROR (datum &rest args)
   (let ((condition (condition datum args 'SIMPLE-ERROR)))
@@ -117,8 +119,7 @@
 	      (SETF ,place ,value)
 	      (GO ,loop)))))))
 
-;; TODO: inherit from SIMPLE-CONDITION
-(DEFINE-CONDITION SIMPLE-ERROR (ERROR) (format args))
+(DEFINE-CONDITION SIMPLE-ERROR (ERROR) (FORMAT-CONTROL FORMAT-ARGUMENTS))
 
 (defun INVALID-METHOD-ERROR (method format &rest args)
   (apply #'ERROR format args))
@@ -141,26 +142,26 @@
 	      (FUNCALL (cadr handler) condition))))))
     nil))
 
-(DEFINE-CONDITION SIMPLE-CONDITION (CONDITION) (format args))
+;; The accessors work for the other simple conditions, too.
+(DEFINE-CONDITION SIMPLE-CONDITION (CONDITION) (FORMAT-CONTROL FORMAT-ARGUMENTS))
+
+(defun simple-condition-slot (condition slot)
+  (let ((slots (and (structurep condition)
+		    (struct-slots (aref condition 0)))))
+    (if (TYPEP condition 'SIMPLE-CONDITION)
+	(aref condition (1+ (position slot slots :key #'slot-name)))
+      (type-error condition 'SIMPLE-CONDITION))))
 
 (defun SIMPLE-CONDITION-FORMAT-CONTROL (condition)
-  (cond
-    ((TYPEP condition 'SIMPLE-CONDITION)  (SIMPLE-CONDITION-format condition))
-    ((TYPEP condition 'SIMPLE-ERROR)      (SIMPLE-ERROR-format condition))
-    ((TYPEP condition 'SIMPLE-WARNING)    (SIMPLE-WARNING-format condition))
-    ((TYPEP condition 'SIMPLE-TYPE-ERROR) (SIMPLE-TYPE-ERROR-format condition))
-    (t					  (error "this sucks"))))
+  (simple-condition-slot condition 'FORMAT-CONTROL))
 
 (defun SIMPLE-CONDITION-FORMAT-ARGUMENTS (condition)
-  (cond
-    ((TYPEP condition 'SIMPLE-CONDITION)  (SIMPLE-CONDITION-args condition))
-    ((TYPEP condition 'SIMPLE-ERROR)      (SIMPLE-ERROR-args condition))
-    ((TYPEP condition 'SIMPLE-WARNING)    (SIMPLE-WARNING-args condition))
-    ((TYPEP condition 'SIMPLE-TYPE-ERROR) (SIMPLE-TYPE-ERROR-args condition))
-    (t					  (error "this sucks"))))
+  (simple-condition-slot condition 'FORMAT-ARGUMENTS))
 
 (defun* WARN (datum &rest args)
   (let ((condition (condition datum args 'SIMPLE-WARNING)))
+    (unless (TYPEP condition 'WARNING)
+      (type-error condition 'WARNING))
     (restart-bind ((MUFFLE-WARNING (lambda () (return-from WARN))))
       (SIGNAL condition))
     (if (TYPEP condition 'SIMPLE-WARNING)
@@ -172,8 +173,7 @@
 	(PRINT condition *ERROR-OUTPUT*))
     nil))
 
-;; TODO: inherit from SIMPLE-CONDITION
-(DEFINE-CONDITION SIMPLE-WARNING (WARNING) (format args))
+(DEFINE-CONDITION SIMPLE-WARNING (WARNING) (FORMAT-CONTROL FORMAT-ARGUMENTS))
 
 (defun INVOKE-DEBUGGER (condition)
   (let* ((hook *DEBUGGER-HOOK*)
@@ -185,8 +185,8 @@
     (FORMAT T "~&~%Debugger invoked on condition ~A" condition)
     (when (eq (TYPE-OF condition) 'SIMPLE-ERROR)
       (FORMAT T ":~%  ")
-      (apply #'FORMAT T (SIMPLE-ERROR-format condition)
-	     (SIMPLE-ERROR-args condition)))
+      (apply #'FORMAT T (SIMPLE-CONDITION-FORMAT-CONTROL condition)
+	     (SIMPLE-CONDITION-FORMAT-ARGUMENTS condition)))
     (FORMAT T "~&Available restarts:")
     (do ((restarts (COMPUTE-RESTARTS) (cdr restarts))
 	 (i 0 (1+ i)))
@@ -288,15 +288,35 @@
 	 ,@forms))))
 
 (defun MAKE-CONDITION (type &rest args)
-  (let ((fn (gethash type *condition-constructors*)))
-    (cond
-      (fn
-       (APPLY fn args))
+  (let* ((name (condition-type-name type))
+	 (fn (gethash name *condition-constructors*)))
+    (if fn
+	(APPLY fn args)
       ;; Defined with the CL DEFINE-CONDITION, which makes a CLOS class.
-      ((clos-find-class type)
-       (APPLY (clos-function "MAKE-INSTANCE") type args))
-      (t
-       (ERROR "~S is not a condition type." type)))))
+      (APPLY (clos-function "MAKE-INSTANCE") name args))))
+
+(defun condition-type-name (type)
+  "The name or class of a condition type that is a subtype of TYPE."
+  (cond
+    ((and (symbolp type) (or (gethash type *condition-constructors*)
+			     (clos-find-class type)))
+     type)
+    ((classp type)
+     (let ((name (clos-call "CLASS-NAME" type)))
+       (if (eq (clos-find-class name) type) name type)))
+    ((and (consp type)
+	  (let ((name nil))
+	    (maphash (lambda (key _fn)
+		       (when (and (null name) (cl:values (SUBTYPEP key type)))
+			 (setq name key)))
+		     *condition-constructors*)
+	    name)))
+    (t
+     (ERROR 'SIMPLE-TYPE-ERROR
+	    (kw DATUM) type
+	    (kw EXPECTED-TYPE) '(SATISFIES condition-type-name)
+	    (kw FORMAT-CONTROL) "~S is not a condition type."
+	    (kw FORMAT-ARGUMENTS) (list type)))))
 
 ;; (defun MAKE-CONDITION (type &rest args)
 ;;   (apply #'MAKE-INSTANCE type args))
@@ -450,8 +470,8 @@
 (DEFINE-CONDITION CONTROL-ERROR (ERROR) ())
 
 (DEFINE-CONDITION TYPE-ERROR (ERROR) (DATUM EXPECTED-TYPE))
-;; TODO: inherit from SIMPLE-CONDITION
-(DEFINE-CONDITION SIMPLE-TYPE-ERROR (TYPE-ERROR) (format args))
+(DEFINE-CONDITION SIMPLE-TYPE-ERROR (TYPE-ERROR)
+  (FORMAT-CONTROL FORMAT-ARGUMENTS))
 
 (DEFINE-CONDITION UNBOUND-VARIABLE (CELL-ERROR) ())
 (DEFINE-CONDITION UNDEFINED-FUNCTION (CELL-ERROR) ())
@@ -462,6 +482,18 @@
 (DEFINE-CONDITION STREAM-ERROR (ERROR) (STREAM))
 (DEFINE-CONDITION END-OF-FILE (STREAM-ERROR) ())
 (DEFINE-CONDITION READER-ERROR (STREAM-ERROR) ()) ;Also PARSE-ERROR.
+
+;;; A structure includes one other, so these types enumerate the conditions
+;;; that have them as a second parent.
+(ensure-type 'SIMPLE-CONDITION
+	     (lambda (object _env)
+	       (some (lambda (name) (structure-instance-p object name))
+		     '(SIMPLE-ERROR SIMPLE-WARNING SIMPLE-TYPE-ERROR
+		       SIMPLE-CONDITION))))
+(ensure-type 'PARSE-ERROR
+	     (lambda (object _env)
+	       (or (structure-instance-p object 'PARSE-ERROR)
+		   (structure-instance-p object 'READER-ERROR))))
 
 (DEFINE-CONDITION FILE-ERROR (ERROR) (PATHNAME))
 

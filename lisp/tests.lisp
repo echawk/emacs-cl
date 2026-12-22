@@ -956,6 +956,29 @@
                     x))))
   (((4 3)) (1) ((:clause :cleanup)) (program-error) ((nil 15))))
 
+(deftest "simple conditions"
+  (mapcar (lambda (type)
+            (let ((c (make-condition type :format-control "~A!"
+                                          :format-arguments '(1))))
+              (list (typep c 'simple-condition)
+                    (simple-condition-format-control c)
+                    (simple-condition-format-arguments c))))
+          '(simple-condition simple-error simple-warning simple-type-error))
+  ((#t "~A!" (1)) (#t "~A!" (1)) (#t "~A!" (1)) (#t "~A!" (1))))
+
+(deftest "condition designators"
+  (flet ((type-of-error (function)
+           (handler-case (funcall function)
+             (type-error () 'type-error)
+             (error (c) (type-of c)))))
+    (list (type-of (make-condition (find-class 'division-by-zero)))
+          (type-of-error (lambda () (error (formatter "~A") 1)))
+          (type-of-error (lambda () (error (make-condition 'control-error) 1)))
+          (type-of-error (lambda () (warn 'simple-condition)))
+          (type-of-error (lambda () (make-condition 'no-such-condition)))
+          (typep (make-condition 'reader-error) 'parse-error)))
+  (division-by-zero simple-error type-error type-error type-error #t))
+
 (deftest "endless recursion is a storage condition"
   (labels ((recurse (x) (list (recurse x))))
     (handler-case (recurse 1)
