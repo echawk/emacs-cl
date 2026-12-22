@@ -99,8 +99,9 @@
     (DESCRIBE-OBJECT object stream)
     (cl:values)))
 
-;;; TODO: DESCRIBE-OBJECT should be a generic function.
-(defun DESCRIBE-OBJECT (object stream)
+;;; Closette makes DESCRIBE-OBJECT a generic function, whose method for T
+;;; calls this.
+(defun built-in-describe-object (object stream)
   (cond
     ((symbolp object)
      (cond
@@ -229,6 +230,9 @@
     (t
      (FORMAT stream "~&Don't know how to describe ~A" object))))
 
+(defun DESCRIBE-OBJECT (object stream)
+  (built-in-describe-object object stream))
+
 (defvar *traced-functions* nil)
 
 (defun traced-fn (name)
@@ -311,7 +315,9 @@
   (if (emacs-cl-primitive-function-p fn)
       (FORMAT T "~&~A is a primitive of Emacs.~%" (function-name fn))
     (WRITE-STRING (with-temp-buffer
-		    (with-host-errors (disassemble fn (current-buffer)))
+		    ;; Closures can refer to themselves.
+		    (let ((print-circle t))
+		      (with-host-errors (disassemble fn (current-buffer))))
 		    (buffer-string))))
   nil)
 

@@ -849,6 +849,34 @@
                 (list x (locally (declare (special x)) x))))))
   (((7 7)) ((2 2)) ((1 2)) (8) ((5 :global)) ((2 1))))
 
+(deftest "handler-case and check-type"
+  (mapcar #'values-in-all-modes
+          '((handler-case (values 3 4) (error () 1) (:no-error (a b) (list b a)))
+            (handler-case (error "x") (error () 1) (:no-error (a b) (list b a)))
+            (let ((r nil))
+              (handler-case (unwind-protect (error "x") (push :cleanup r))
+                (error () (push :clause r))))
+            (handler-case
+                (handler-bind ((error #'identity)) (error 'program-error))
+              (program-error (c) (type-of c)))
+            (let ((x 'a))
+              (list (handler-bind ((type-error (lambda (c) (store-value 15 c))))
+                      (check-type x number))
+                    x))))
+  (((4 3)) (1) ((:clause :cleanup)) (program-error) ((nil 15))))
+
+(deftest "endless recursion is a storage condition"
+  (labels ((recurse (x) (list (recurse x))))
+    (handler-case (recurse 1)
+      (storage-condition () :exhausted)))
+  :exhausted)
+
+(deftest "describe works on symbols and conses"
+  (mapcar (lambda (object)
+            (plusp (length (with-output-to-string (s) (describe object s)))))
+          '(car t (1 2) 3 "s"))
+  (#t #t #t #t #t))
+
 (deftest "forms return the right number of values in all modes"
   (mapcar #'values-in-all-modes
           '((let ((x 1)) (floor 7 2) x)

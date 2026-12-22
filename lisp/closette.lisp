@@ -1998,7 +1998,7 @@
 #+emacs-cl (fmakunbound 'describe-object)
 (defgeneric describe-object (object stream))
 (defmethod describe-object ((object standard-object) stream)
-  (format t "A Closette object~
+  (format stream "A Closette object~
              ~%Printed representation: ~S~
              ~%Class: ~S~
              ~%Structure "
@@ -2006,14 +2006,15 @@
           (class-of object))
   (dolist (sn (mapcar #'slot-definition-name
                       (class-slots (class-of object))))
-    (format t "~%    ~S <- ~:[not bound~;~S~]"
+    (format stream "~%    ~S <- ~:[not bound~;~S~]"
             sn 
             (slot-boundp object sn)
             (and (slot-boundp object sn)
                  (slot-value object sn))))
   (values))
 (defmethod describe-object ((object t) stream)
-  (describe object)
+  #+emacs-cl (el:|built-in-describe-object| object stream)
+  #-emacs-cl (describe object)
   (values))
 
 (format t "~%Closette is a Knights of the Lambda Calculus production.")
