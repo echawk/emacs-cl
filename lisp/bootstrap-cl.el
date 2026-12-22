@@ -50,6 +50,25 @@
     "ecclesia" "clostrophilia-package" "concrete-syntax-tree"
     "nontrivial-gray-streams"))
 
+;; The pretty printer and the full FORMAT. They take longer to load than
+;; everything above together, and ordinary printing does not need them, so
+;; emacs-cl-require-printing loads them on first use.
+(defconst emacs-cl-printing-files
+  '(("lib/quaviver/code/" "packages" "schubfach/packages")
+    ("contrib/" "quaviver-host-emcl")
+    ("lib/quaviver/code/" "write-digits")
+    ("lib/incless/code/" "packages" "interface" "write-object")
+    ("lib/inravina/code/" "packages" "types" "interface" "logical-block"
+     "list-printers" "form-printers" "object-printers" "dispatch"
+     "pretty-stream" "implementation")
+    ("lib/invistra/code/" "packages" "utilities" "conditions" "generic-functions"
+     "directive" "parse-control-string" "format" "expansion" "basic-output"
+     "radix-control" "floating-point-printers" "printer-operations"
+     "pretty-printer-operations" "layout-control" "control-flow-operations"
+     "miscellaneous-operations" "miscellaneous-pseudo-operations"
+     "condition-reporters-en")
+    ("contrib/" "printing-emcl")))
+
 (defun emacs-cl-native-capable-p ()
   (and (fboundp 'native-comp-available-p) (native-comp-available-p)))
 
@@ -141,6 +160,41 @@
         (puthash target implementation *macro-functions*)))
     (pushnew (kw COMMON-MACROS) *FEATURES*))))
 
+;; The time of the newest input of the libraries loaded at startup.
+(defvar emacs-cl-library-latest-input nil)
+
+(defun emacs-cl-load-library-groups (groups cache latest build)
+  (dolist (group groups latest)
+    (dolist (file (cdr group))
+      (setq latest
+            (emacs-cl-load-library-file (concat (car group) file ".lisp") cache latest build)))
+    (emacs-cl-install-bootstrap-operators (car group))))
+
+(defvar emacs-cl-printing-state nil "Nil, `loading' or `loaded'.")
+
+(defun emacs-cl-require-printing (&optional build)
+  (when (eq emacs-cl-printing-state 'loading)
+    (error "The printing libraries need themselves to load"))
+  (unless emacs-cl-printing-state
+    (unless emacs-cl-library-latest-input
+      (error "The printing libraries are not available yet"))
+    (setq emacs-cl-printing-state 'loading)
+    (unwind-protect
+        (let ((inhibit-message (not build))
+              (gc-cons-threshold (max gc-cons-threshold (* 128 1024 1024)))
+              (*condition-handler-alist* nil))
+          (EVAL
+           `(WITH-STANDARD-IO-SYNTAX
+             (LET ((*PRINT-READABLY* nil))
+              (emacs-cl-load-library-groups
+               emacs-cl-printing-files
+               ,(if build (emacs-cl-library-cache emacs-cl-native-compiler)
+                  (emacs-cl-runtime-library-cache))
+               (QUOTE ,emacs-cl-library-latest-input) (QUOTE ,build)))))
+          (setq emacs-cl-printing-state 'loaded))
+      (when (eq emacs-cl-printing-state 'loading)
+        (setq emacs-cl-printing-state nil)))))
+
 (defun emacs-cl-bootstrap-libraries (&optional build)
   (let* ((cache (if build (emacs-cl-library-cache emacs-cl-native-compiler)
                   (emacs-cl-runtime-library-cache)))
@@ -154,11 +208,8 @@
     (EVAL `(DEFPACKAGE "COMMON-MACRO-DEFINITIONS"
              (,(keyword "USE") "COMMON-LISP")
              (,(keyword "SHADOW") ,@emacs-cl-common-macros)))
-    (dolist (group emacs-cl-library-files)
-      (dolist (file (cdr group))
-        (setq latest
-              (emacs-cl-load-library-file (concat (car group) file ".lisp") cache latest build)))
-      (emacs-cl-install-bootstrap-operators (car group)))
+    (setq emacs-cl-library-latest-input
+          (emacs-cl-load-library-groups emacs-cl-library-files cache latest build))
     (let* ((loop (FIND-SYMBOL "LOOP" "COMMON-LISP"))
            (finish (FIND-SYMBOL "LOOP-FINISH" "COMMON-LISP")))
       (setq emacs-cl-legacy-loop (MACRO-FUNCTION loop)
@@ -175,7 +226,8 @@
          (latest (emacs-cl-library-input-time)))
     ;; This build process already bootstrapped CLOS from source.
     (emacs-cl-load-library-file emacs-cl-closette-source cache latest t t)
-    (emacs-cl-bootstrap-libraries t)))
+    (emacs-cl-bootstrap-libraries t)
+    (emacs-cl-require-printing t)))
 
 (defun emacs-cl-build-asdf ()
   (when (file-readable-p (expand-file-name emacs-cl-asdf-source emacs-cl-root-directory))

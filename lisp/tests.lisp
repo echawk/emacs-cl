@@ -1325,6 +1325,21 @@
   (declare (ignore object))
   (return-from declared-method (+ offset delta)))
 
+(deftest "method bodies are compiled in their lexical environment"
+  (progn
+    (defgeneric lexical-method (x &key &allow-other-keys))
+    (let ((offset 10))
+      (macrolet ((plus (x) `(+ offset ,x)))
+        (defmethod lexical-method ((x integer) &key (by 1) &aux (y (* x by)))
+          (plus y))
+        (defmethod lexical-method ((x symbol) &key) (plus 0))))
+    (list (lexical-method 2 :by 3 :other 4)
+          (lexical-method 'a :other 4)
+          (typep (closette::method-body
+                  (find-method #'lexical-method '() (list (find-class 'symbol))))
+                 'function)))
+  (16 10 #t))
+
 (deftest "method declarations and optional arguments"
   (list (declared-method :symbol 40 :delta 2) (eq (eql 42 42) t))
   (42 #t))

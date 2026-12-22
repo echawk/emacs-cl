@@ -509,6 +509,11 @@
 	       ,(kw DIRECT-SUPERCLASSES)
 	       (QUOTE (,(if include (first include) 'STRUCTURE-OBJECT))))))
 
+	,@(when (and (not type) (or print-object print-function))
+	    `((DEFMETHOD PRINT-OBJECT ((object ,name) stream)
+		(FUNCALL (FUNCTION ,(or print-object print-function))
+			 object stream ,@(when print-function '(0))))))
+
 	;; Accessors.
 	,@(let ((index initial-offset))
 	    (when (or named (not type))
