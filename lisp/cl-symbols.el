@@ -10,7 +10,8 @@
 
 ;;; The SYMBOL system class is built in.
 
-(fset 'SYMBOLP (symbol-function 'symbolp))
+(defun SYMBOLP (object)
+  (if (symbolp object) 'T nil))
 
 (defun KEYWORDP (sym)
   (and (SYMBOLP sym)
@@ -150,7 +151,10 @@
   `(put ,symbol ,property ,val))
 
 (defun REMPROP (symbol indicator)
-  (setplist symbol (delete-property (symbol-plist symbol) indicator)))
+  (MULTIPLE-VALUE-BIND (plist found)
+      (remove-property (symbol-plist symbol) indicator)
+    (setplist symbol plist)
+    (cl:values found)))
 
 (defun BOUNDP (symbol)
   (unless (symbolp symbol)

@@ -116,9 +116,17 @@
     (when specials
       `((SPECIAL ,@specials)))))
 
+(defun binding-variable (binding)
+  (let ((var (first-or-identity binding)))
+    (if (and (symbolp var) (not (CONSTANTP var))
+	     (or (atom binding)
+		 (and (listp (cdr binding)) (null (cddr binding)))))
+	var
+      (ERROR 'PROGRAM-ERROR))))
+
 (defun eval-let-bindings (bindings forms env declarations sequential)
   (let* ((current (if sequential (list (car bindings)) bindings))
-         (names (mapcar #'first-or-identity current))
+         (names (mapcar #'binding-variable current))
          (vars nil)
          (specials nil)
          (values nil)
@@ -126,7 +134,7 @@
                     :variable names
                     :declare (binding-declarations names declarations))))
     (dolist (binding current)
-      (let* ((var (first-or-identity binding))
+      (let* ((var (binding-variable binding))
              (value (when (consp binding)
                       (eval-with-env (second binding) env))))
         (if (lexical-variable-p var new-env)
@@ -363,6 +371,7 @@
     (let ((info (assoc var (aref env 1))))
       (cond
 	(info			(cdr info))
+	((gethash var *symbol-macro-functions*) :symbol-macro)
 	((boundp var)		(if (CONSTANTP var env) :constant :special))
 	((memq var *constants*)	:constant)
 	((memq var *specials*)	:special)))
@@ -463,13 +472,13 @@
 	               fn-info fn-local fn-storage
 	               block-info tagbody-info)))
 
-(cl:defun enclose (lambda-exp &OPTIONAL env (name ""))
+(cl:defun enclose (lambda-exp &OPTIONAL env (name "") documentation)
   (unless env
     (setq env *global-environment*))
   (MULTIPLE-VALUE-BIND (body decls doc) (parse-body (cddr lambda-exp) t)
     (vector 'INTERPRETED-FUNCTION
 	    `(LAMBDA ,(second lambda-exp) (DECLARE ,@decls) ,@body)
-	    env name doc)))
+	    env name (or documentation doc))))
 
 (defun INTERPRETED-FUNCTION-P (object)
   (vector-and-typep object 'INTERPRETED-FUNCTION))
@@ -667,6 +676,8 @@ known as a CL condition."
        '(CONTROL-ERROR))
       ((wrong-number-of-arguments)
        '(PROGRAM-ERROR))
+      ((file-error file-missing file-already-exists permission-denied)
+       (list 'FILE-ERROR (kw PATHNAME) (car (last args))))
       ((error)
        (list "~A." (first args)))
       ;; The runtime itself uses range errors.

@@ -473,7 +473,7 @@ name in the representation."
 
 (cl:defmacro DEFSTRUCT (name &rest slots)
   (cl-destructuring-bind (name &rest options) (ensure-list name)
-    (let ((conc-name (strcat name "-"))
+    (let ((conc-name (concat (SYMBOL-NAME name) "-"))
 	  (constructors nil)
 	  (copier (cl:symcat "COPY-" name))
 	  (predicate (cl:symcat "" name "-P"))
@@ -550,7 +550,10 @@ name in the representation."
       (let* ((inherited accessors)
 	     (new (cl-loop
 		   for slot in slots
-		   for accessor = (cl:symcat conc-name (slot-name slot))
+		   for accessor = (if (equal conc-name "")
+				      (slot-name slot)
+				    (cl:symcat conc-name
+					       (SYMBOL-NAME (slot-name slot))))
 		   ;; It may be the included structure's.
 		   unless (memq accessor inherited)
 		   collect (cons accessor slot))))

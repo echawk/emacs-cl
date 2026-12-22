@@ -231,9 +231,12 @@
       ;; Difficult case:
       `(lambda ,(simplify-lambda-list lambda-list)
 	(let* ,(lambda-list-bindings lambda-list)
-;; 	  ,@(unless (or (memq '&REST lambda-list) (memq '&KEY lambda-list))
-;; 	      `((when ,rest-sym
-;; 		  (ERROR 'PROGRAM-ERROR))))
+	  ,@(when (and (memq '&OPTIONAL lambda-list)
+		       (not (memq '&REST lambda-list))
+		       (not (memq '&KEY lambda-list))
+		       (memq rest-sym (simplify-lambda-list lambda-list)))
+	      `((when ,rest-sym
+		  (ERROR 'PROGRAM-ERROR))))
 	  ,@(keyword-assignments lambda-list)
 	  ,@(aux-assignments lambda-list)
 	  ,@body))))

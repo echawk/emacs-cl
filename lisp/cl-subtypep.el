@@ -463,12 +463,15 @@
   ;; typespecs the decision procedure below knows how to reason about (it
   ;; would need sample instances registered in *subtypep-objects*); answer
   ;; directly from the real class hierarchy instead.  Built-in type names
-  ;; are unaffected since they're already in *atomic-typespecs*.
+  ;; are unaffected since they're already in *atomic-typespecs*.  The same
+  ;; goes for structures and conditions, all of which have classes.
   (let ((et1 (expand-type type1 env))
 	(et2 (expand-type type2 env)))
     (when (and (symbolp et1) (symbolp et2)
-	       (not (gethash et1 *atomic-typespecs*))
-	       (not (gethash et2 *atomic-typespecs*))
+	       (or (gethash et1 *structure-info*)
+		   (gethash et2 *structure-info*)
+		   (not (or (gethash et1 *atomic-typespecs*)
+			    (gethash et2 *atomic-typespecs*))))
 	       (clos-find-class et1) (clos-find-class et2))
       (return-from SUBTYPEP
 	(cl:values (if (clos-call "SUBCLASSP" (clos-find-class et1)

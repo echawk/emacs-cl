@@ -300,23 +300,37 @@
 
 (defun DISASSEMBLE (fn)
   (when (or (symbolp fn) (setf-name-p fn))
-    (setq fn (FDEFINITION fn)))
-  (when (INTERPRETED-FUNCTION-P fn)
-    (setq fn (COMPILE nil fn)))
-  (disassemble fn)
+    (setq fn (or (FDEFINITION fn) (MACRO-FUNCTION fn))))
+  (cond
+    ((INTERPRETED-FUNCTION-P fn)
+     (setq fn (cl:values (COMPILE nil fn))))
+    ((eq (car-safe fn) 'LAMBDA)
+     (setq fn (cl:values (COMPILE nil fn))))
+    ((not (FUNCTIONP fn))
+     (type-error fn '(OR FUNCTION SYMBOL (CONS (EQL SETF) (CONS SYMBOL NULL))))))
+  (if (emacs-cl-primitive-function-p fn)
+      (FORMAT T "~&~A is a primitive of Emacs.~%" (function-name fn))
+    (WRITE-STRING (with-temp-buffer
+		    (with-host-errors (disassemble fn (current-buffer)))
+		    (buffer-string))))
   nil)
 
 (defvar *documentation* (make-hash-table :test 'eq :weakness 'key)
   "Maps objects to property lists of documentation types and strings.")
 
+(defun documentation-type (object type)
+  (if (and (FUNCTIONP object) (eq type 'FUNCTION)) 'T type))
+
 (defun set-documentation (object type string)
-  (puthash object (plist-put (gethash object *documentation*) type string)
+  (puthash object (plist-put (gethash object *documentation*)
+			     (documentation-type object type) string)
 	   *documentation*)
   string)
 
 (cl:defun DOCUMENTATION (object type)
   (cond
-    ((plist-get (gethash object *documentation*) type))
+    ((plist-get (gethash object *documentation*)
+		(documentation-type object type)))
     ((and (eq type 'FUNCTION) (or (symbolp object) (setf-name-p object)))
      (when (FBOUNDP object)
        (let ((function (or (FDEFINITION object)
@@ -326,7 +340,12 @@
     ((INTERPRETED-FUNCTION-P object)
      (interp-fn-doc object))
     ((COMPILED-FUNCTION-P object)
-     (documentation object t))))
+     ;; The host compiler adds the lambda list.
+     (let ((doc (documentation object t)))
+       (when (and doc (string-match "\\(\n\n\\|\\`\\)(fn .*)\\'" doc))
+	 (setq doc (substring doc 0 (match-beginning 0))))
+       (unless (equal doc "")
+	 doc)))))
 
 (set-fun '(SETF DOCUMENTATION)
 	 (lambda (value object type) (set-documentation object type value)))
@@ -356,7 +375,21 @@
 (cl:defun INSPECT (object)
   (DESCRIBE object))
 
-;;; TODO: Function DRIBBLE
+(defvar *dribble* nil
+  "The dribble file's stream and the standard output it's added to.")
+
+(defun DRIBBLE (&optional pathname)
+  (when *dribble*
+    (CLOSE (car *dribble*))
+    (setq *STANDARD-OUTPUT* (cdr *dribble*)
+	  *dribble* nil))
+  (when pathname
+    (let ((stream (OPEN pathname (kw DIRECTION) (kw OUTPUT)
+			(kw IF-EXISTS) (kw APPEND)
+			(kw IF-DOES-NOT-EXIST) (kw CREATE))))
+      (setq *dribble* (cons stream *STANDARD-OUTPUT*)
+	    *STANDARD-OUTPUT* (MAKE-BROADCAST-STREAM *STANDARD-OUTPUT* stream))))
+  nil)
 
 (defvar cl:- nil)
 (defvar cl:+ nil)

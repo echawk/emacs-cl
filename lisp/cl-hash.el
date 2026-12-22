@@ -117,13 +117,13 @@
 	(cl:values default nil)
 	(cl:values object T))))
 
-(DEFINE-SETF-EXPANDER GETHASH (key hash &optional default)
-  (with-gensyms (keytemp hashtemp val)
-    (cl:values (list keytemp hashtemp)
-	       (list key hash)
+(DEFINE-SETF-EXPANDER GETHASH (key hash &optional (default nil default-p))
+  (with-gensyms (keytemp hashtemp dtemp val)
+    (cl:values `(,keytemp ,hashtemp ,@(when default-p `(,dtemp)))
+	       `(,key ,hash ,@(when default-p `(,default)))
 	       (list val)
 	       `(puthash ,keytemp ,val (HTAB ,hashtemp))
-	       `(GETHASH ,keytemp ,hashtemp))))
+	       `(GETHASH ,keytemp ,hashtemp ,@(when default-p `(,dtemp))))))
 
 (defun REMHASH (key hash)
   (remhash key (htab hash)))

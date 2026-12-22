@@ -977,18 +977,22 @@ storing form from COUNT store variables and the arguments."
 (cl:defmacro PSETF (&rest forms &environment env)
   (when (oddp (length forms))
     (ERROR 'PROGRAM-ERROR))
-  (when (not (null forms))
-    (let ((place (first forms))
-	  (value (second forms))
-	  (more (cddr forms)))
-      (MULTIPLE-VALUE-BIND (temps values variables setter getter)
-	  (GET-SETF-EXPANSION place env)
-	`(LET* ,(MAPCAR #'list temps values)
-	   (MULTIPLE-VALUE-BIND ,variables ,value
-	     ,@(when more
-	         `((PSETF ,@more)))
-	     ,setter
-	     nil))))))
+  (when forms
+    (let ((scopes nil)
+	  (body '(nil)))
+      (while forms
+	(MULTIPLE-VALUE-BIND (temps values variables setter getter)
+	    (GET-SETF-EXPANSION (pop forms) env)
+	  (push (list (MAPCAR #'list temps values) variables (pop forms) setter)
+		scopes)))
+      (dolist (scope scopes)
+	(push (fourth scope) body))
+      ;; All subforms and values come before the first assignment.
+      (dolist (scope scopes)
+	(cl-destructuring-bind (bindings variables value setter) scope
+	  (setq body `((LET* ,bindings
+			 (MULTIPLE-VALUE-BIND ,variables ,value ,@body))))))
+      (first body))))
 
 (defun expand-shift (places env function)
   "Bind the subforms of PLACES, and then read the places.  FUNCTION maps the

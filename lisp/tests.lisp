@@ -799,6 +799,23 @@
   (((#(1 :new 3) 1)) ((1 2 nil 3)) (#((a) (b c d))) (((2 1) (2)))
    ((1 3)) ((1)) ((1 2))))
 
+(define-symbol-macro test-symbol-macro (car *test-symbol-macro-list*))
+(defvar *test-symbol-macro-list* (list 1))
+
+(deftest "standard places with defaults and global symbol macros"
+  (mapcar #'values-in-all-modes
+          '((let ((x (list :a 1)) (h (make-hash-table)))
+              (incf (getf x :a))
+              (incf (getf x :b 10))
+              (incf (gethash :c h 5))
+              (list (copy-list x) (gethash :c h)
+                    (remf x :a) (remf x :a) x))
+            (let ((v (vector 1 2 3)) (i 0))
+              (psetf (svref v (incf i)) (incf i) (svref v (incf i -1)) i)
+              v)
+            (progn (setf test-symbol-macro 4) *test-symbol-macro-list*)))
+  ((((:b 11 :a 2) 6 #t nil (:b 11))) (#(1 1 3)) ((4))))
+
 (deftest "typecase, iteration and structures work in all modes"
   (mapcar #'values-in-all-modes
           '((typecase 1 (t :good) (otherwise :bad))

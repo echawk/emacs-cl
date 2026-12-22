@@ -361,6 +361,12 @@ returning from them takes no more than evaluating to the value.")
     (catch 'compile-error
       (compile-form-1 form env))))
 
+(defun arguments-match-p (args arity)
+  "Whether a function with the given ARITY takes ARGS.  If it doesn't, the
+error should happen at run time rather than in the host compiler."
+  (and (<= (car arity) (length args))
+       (or (eq (cdr arity) 'many) (<= (length args) (cdr arity)))))
+
 (defun compile-form-1 (form env)
   (unless (and (consp form)
 	       (symbolp (first form))
@@ -386,10 +392,7 @@ returning from them takes no more than evaluating to the value.")
 			 env :values *form-values* :tail t)
 	 (let ((lambda (compile-lambda vars (cddr lexp) env))
 	       (args (compile-forms args env)))
-	   (if (cl-destructuring-bind (min . max)
-		   (func-arity `(lambda ,(cadadr lambda)))
-		 (and (<= min (length args))
-		      (or (eq max 'many) (<= (length args) max))))
+	   (if (arguments-match-p args (func-arity `(lambda ,(cadadr lambda))))
 	       `(funcall ,lambda ,@args)
 	     `(progn ,@args (ERROR 'PROGRAM-ERROR)))))))
     ((not (symbolp (first form)))
@@ -706,15 +709,6 @@ for VAR, or nil if the binding is dynamic."
 		  `((with-binding ,(compile-literal arg env) ,code
 		      ,@body))))))))))
 
-(defun binding-variable (binding)
-  (cond
-    ((symbolp binding)
-     binding)
-    ((and (listp (cdr binding)) (null (cddr binding)))
-     (first binding))
-    (t
-     (ERROR 'PROGRAM-ERROR))))
-
 (defun body-form (body)
   (if (null (cdr body))
       (car body)
@@ -913,7 +907,9 @@ whole form, if compiler macros should see it."
 	  ((not (symbolp name))
 	   (call-code `(funcall ,(compile-callable fn env)) args))
 	  ((setq target (emacs-cl-host-call-target name))
-	   (deliver-single-value `(,target ,@args)))
+	   (if (arguments-match-p args (func-arity target))
+	       (deliver-single-value `(,target ,@args))
+	     `(progn ,@args (ERROR 'PROGRAM-ERROR))))
 	  ((host-symbol-p name)
 	   (call-code `(,name) args (single-value-function-p name)))
 	  (t
@@ -1082,13 +1078,21 @@ whole form, if compiler macros should see it."
 	(compile-funcall (list 'FUNCTION (INTERN ,operator *cl-package*))
 			 args env)))))
 
-(define-values-compiler EQ (&rest args) env
-  (if (/= (length args) 2)
-      (compile-funcall '(FUNCTION EQ) args env)
-    (let ((code `(eq ,@(compile-forms args env))))
-      (if (eq *form-values* :test)
-	  code
-	(deliver-single-value `(if ,code 'T nil))))))
+(defmacro define-predicate-compiler (operator host arity)
+  "Compile calls to OPERATOR inline, with T for the host's truth value."
+  `(define-values-compiler ,operator (&rest args) env
+     (if (/= (length args) ,arity)
+	 (compile-funcall '(FUNCTION ,operator) args env)
+       (let ((code (cons ',host (compile-forms args env))))
+	 (if (eq *form-values* :test)
+	     code
+	   (deliver-single-value (list 'if code ''T nil)))))))
+
+(define-predicate-compiler EQ eq 2)
+(define-predicate-compiler ATOM atom 1)
+(define-predicate-compiler CONSP consp 1)
+(define-predicate-compiler LISTP listp 1)
+(define-predicate-compiler SYMBOLP symbolp 1)
 
 (define-comparison-compiler "=" = binary=)
 (define-comparison-compiler "/=" /= not-equal)

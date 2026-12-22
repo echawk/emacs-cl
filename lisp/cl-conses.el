@@ -10,9 +10,13 @@
 ;;; System Class CONS
 ;;; Type ATOM
 
-(dolist (sym '(cons consp atom))
-  (apply (lambda (to from) (fset to (symbol-function from)))
-	 (list (intern (upcase (symbol-name sym))) sym)))
+(fset 'CONS (symbol-function 'cons))
+
+(defun CONSP (object)
+  (if (consp object) 'T nil))
+
+(defun ATOM (object)
+  (if (atom object) 'T nil))
 
 (defun RPLACA (cons object)
   (setcar cons object)
@@ -204,7 +208,8 @@
 
 (fset 'LIST* (symbol-function 'list*))
 
-(fset 'LISTP (symbol-function 'listp))
+(defun LISTP (object)
+  (if (listp object) 'T nil))
 
 (cl:defun MAKE-LIST (size &KEY INITIAL-ELEMENT)
   (make-list size INITIAL-ELEMENT))
@@ -551,47 +556,53 @@
     (when (eq (car plist) indicator)
       (return-from GETF (cadr plist)))))
 
-(DEFINE-SETF-EXPANDER GETF (plist indicator &optional default)
+(defun put-property (plist indicator value)
+  (let ((tail (find-keyword-argument indicator plist)))
+    (cond
+      (tail
+       (setcar (cdr tail) value)
+       plist)
+      (t
+       (list* indicator value plist)))))
+
+(DEFINE-SETF-EXPANDER GETF (plist indicator &optional (default nil default-p)
+				  &environment env)
   (MULTIPLE-VALUE-BIND (temps values variables setter getter)
-      (GET-SETF-EXPANSION plist nil) ;TODO: env
+      (GET-SETF-EXPANSION plist env)
     (with-gensyms (itemp dtemp obj)
-      (let (ilist)
-	(unless (null default)
-	  (push dtemp temps)
-	  (push default values))
-	(if (CONSTANTP indicator)
-	    (setq itemp (eval-with-env indicator nil) ;TODO: env
-		  ilist `(QUOTE (,itemp)))
-	    (setq temps (cons itemp temps)
-		  values (cons indicator values)
-		  ilist `(LIST ,itemp)))
-	(cl:values temps
-		   values
-		   (list obj)
-		   `(MULTIPLE-VALUE-BIND (ind val tail)
-			(GET-PROPERTIES ,getter ,ilist)
-		      (IF (NULL tail)
-			  (MULTIPLE-VALUE-BIND ,variables 
-			      (LIST* ,itemp ,obj ,getter)
-			    ,setter)
-			  (SETF (SECOND tail) ,obj)))
-		   `(GETF ,getter ,itemp))))))
+      (cl:values `(,@temps ,itemp ,@(when default-p `(,dtemp)))
+		 `(,@values ,indicator ,@(when default-p `(,default)))
+		 (list obj)
+		 `(LET ((,(first variables) (put-property ,getter ,itemp ,obj)))
+		    ,setter
+		    ,obj)
+		 `(GETF ,getter ,itemp ,@(when default-p `(,dtemp)))))))
 
-(defun delete-property (plist indicator)
-  (cond
-    ((null plist)			nil)
-    ((eq (car plist) indicator)		(cddr plist))
-    (t					(RPLACD (cdr plist)
-						(delete-property (cddr plist)
-								 indicator))
-					plist)))
+(defun remove-property (plist indicator)
+  "Return PLIST without INDICATOR, and whether it was there."
+  (let ((tail (find-keyword-argument indicator plist)))
+    (cond
+      ((null tail)
+       (cl:values plist nil))
+      ((eq tail plist)
+       (cl:values (cddr plist) T))
+      (t
+       (let ((before plist))
+	 (while (not (eq (cddr before) tail))
+	   (setq before (cddr before)))
+	 (setcdr (cdr before) (cddr tail))
+	 (cl:values plist T))))))
 
-(cl:defmacro REMF (place indicator) ;TODO: &environment
+(cl:defmacro REMF (place indicator &environment env)
   (MULTIPLE-VALUE-BIND (temps values variables setter getter)
-      (GET-SETF-EXPANSION place nil)
-    `(LET* (,@(MAPCAR #'list temps values)
-	    (,(first variables) (delete-property ,getter ,indicator)))
-       ,setter)))
+      (GET-SETF-EXPANSION place env)
+    (with-gensyms (itemp found)
+      `(LET* (,@(MAPCAR #'list temps values)
+	      (,itemp ,indicator))
+	 (MULTIPLE-VALUE-BIND (,(first variables) ,found)
+	     (remove-property ,getter ,itemp)
+	   ,setter
+	   ,found)))))
 
 (cl:defun INTERSECTION (list1 list2 &REST keys)
   (let ((result nil))
