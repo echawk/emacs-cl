@@ -29,7 +29,15 @@
      (ERROR 'SIMPLE-TYPE-ERROR
 	    (kw format) "~S can't be coerced to type ~S."
 	    (kw args) (list object type)))
-    ((cl:values (SUBTYPEP type 'SEQUENCE))
+    ;; Handle the common types before those that need SUBTYPEP, which is slow.
+    ((and (memq type '(FLOAT SHORT-FLOAT SINGLE-FLOAT DOUBLE-FLOAT LONG-FLOAT))
+	  (REALP object))
+     (FLOAT object))
+    ((eq type 'CHARACTER)
+     (CHARACTER object))
+    ((or (memq type '(LIST VECTOR SIMPLE-VECTOR STRING SIMPLE-STRING
+		      BIT-VECTOR SIMPLE-BIT-VECTOR))
+	 (cl:values (SUBTYPEP type 'SEQUENCE)))
      (when (consp type)
        (let ((n (second type)))
 	 (when (and (eq (first type) 'ARRAY)
@@ -41,8 +49,6 @@
 		     (eql n (LENGTH object)))
 	   (ERROR 'TYPE-ERROR))))
      (MAP type #'IDENTITY object))
-    ((eq type 'CHARACTER)
-     (CHARACTER object))
     ((or (eq type 'COMPLEX) (equal type (list 'COMPLEX star)))
      (cond
        ((RATIONALP object)	object)
