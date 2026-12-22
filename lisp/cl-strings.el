@@ -7,6 +7,11 @@
 
 ;;; System Class STRING
 
+(defun host-string (codes)
+  "An Emacs Lisp string of the characters whose codes are in a list."
+  ;; CONCAT would return a unibyte string for raw bytes.
+  (apply #'string codes))
+
 ;;; Type BASE-STRING
 
 ;;; Type SIMPLE-STRING
@@ -243,4 +248,5 @@ ORDER bound to the parts of what `string-order' returns."
     (cl:defun MAKE-STRING (size &KEY INITIAL-ELEMENT ELEMENT-TYPE)
       (make-string size (or INITIAL-ELEMENT ?\000)))
     (cl:defun MAKE-STRING (size &KEY INITIAL-ELEMENT ELEMENT-TYPE)
-      (make-string size (if INITIAL-ELEMENT (CHAR-CODE INITIAL-ELEMENT) 0))))
+      (make-string size (if INITIAL-ELEMENT (CHAR-CODE INITIAL-ELEMENT) 0)
+		   t)))

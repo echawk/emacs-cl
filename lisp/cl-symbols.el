@@ -14,13 +14,15 @@
   (if (symbolp object) 'T nil))
 
 (defun KEYWORDP (sym)
-  (and (SYMBOLP sym)
-       (eq (SYMBOL-PACKAGE sym) *keyword-package*)))
+  (if (and (symbolp sym)
+	   (eq (SYMBOL-PACKAGE sym) *keyword-package*))
+      'T
+      nil))
 
 (defun MAKE-SYMBOL (string)
   (unless (STRINGP string)
     (type-error string 'STRING))
-  (make-symbol string))
+  (make-symbol (el-string string)))
 
 (defun COPY-SYMBOL (sym &optional copy-properties)
   (let ((new (make-symbol (SYMBOL-NAME sym))))
@@ -47,6 +49,8 @@
 (defvar *gentemp-counter* 1)
 
 (cl:defun GENTEMP (&OPTIONAL (prefix "T") (package *PACKAGE*))
+  (unless (STRINGP prefix)
+    (type-error prefix 'STRING))
   (catch 'GENTEMP
     (loop
       (MULTIPLE-VALUE-BIND (symbol found)
@@ -120,6 +124,8 @@
 (defvar *symbol-package-table* (make-hash-table :test 'eq :weakness t))
 
 (defun SYMBOL-PACKAGE (sym)
+  (unless (symbolp sym)
+    (type-error sym 'SYMBOL))
   (or (gethash sym *symbol-package-table*)
       (when (interned-p sym) *emacs-lisp-package*)))
 
@@ -142,10 +148,7 @@
   `(SET ,symbol ,val))
 
 (defun GET (symbol property &optional default)
-  (let ((val (member property (symbol-plist symbol))))
-    (if val
-	(cadr val)
-	default)))
+  (GETF (symbol-plist symbol) property default))
 
 (DEFSETF GET (symbol property &optional default) (val)
   `(put ,symbol ,property ,val))
@@ -159,7 +162,7 @@
 (defun BOUNDP (symbol)
   (unless (symbolp symbol)
     (type-error symbol 'SYMBOL))
-  (boundp symbol))
+  (if (boundp symbol) 'T nil))
 
 (defun MAKUNBOUND (symbol)
   (unless (symbolp symbol)

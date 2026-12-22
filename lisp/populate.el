@@ -9,7 +9,7 @@
   (let ((emacs-cl-table (make-hash-table :test 'equal)))
     (aset *emacs-cl-package* 3 nil)	;shadowing symbols
     (aset *emacs-cl-package* 6 emacs-cl-table) ;hash table
-    (aset *emacs-cl-package* 7 nil)	;exported symbols
+    (aset *emacs-cl-package* 7 (make-hash-table :test (quote eq))) ;exported
 
     (dolist (sym '(&ALLOW-OTHER-KEYS &AUX &BODY &ENVIRONMENT &KEY &OPTIONAL
 &REST &WHOLE *BREAK-ON-SIGNALS* *COMPILE-FILE-PATHNAME* *COMPILE-FILE-TRUENAME*

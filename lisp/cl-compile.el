@@ -855,7 +855,8 @@ for VAR, or nil if the binding is dynamic."
 (defvar *multiple-value-functions*
   '(APPLY APROPOS ARRAY-DISPLACEMENT BREAK CALL-METHOD CALL-NEXT-METHOD CERROR
     CEILING COMPILE COMPILE-FILE CONTINUE DECODE-FLOAT DECODE-UNIVERSAL-TIME
-    DESCRIBE DESCRIBE-OBJECT DISASSEMBLE DRIBBLE ED ERROR EVAL FCEILING FFLOOR
+    DESCRIBE DESCRIBE-OBJECT DISASSEMBLE DRIBBLE ED ENSURE-DIRECTORIES-EXIST
+    ERROR EVAL FCEILING FFLOOR
     FIND-SYMBOL FLOOR FROUND FTRUNCATE FUNCALL FUNCTION-LAMBDA-EXPRESSION
     GET-DECODED-TIME GET-MACRO-CHARACTER GET-PROPERTIES GET-SETF-EXPANSION
     GETHASH INSPECT INTEGER-DECODE-FLOAT INTERN INVOKE-DEBUGGER INVOKE-RESTART
@@ -873,7 +874,7 @@ for VAR, or nil if the binding is dynamic."
   "Do what has to wait until POPULATE-PACKAGES is done."
   (cl-loop for (name . entry) in *arithmetic-compilers*
 	   do (puthash (FIND-SYMBOL name *cl-package*) entry *form-compilers*))
-  (dolist (symbol (package-exported *cl-package*))
+  (dolist (symbol (package-external-symbols *cl-package*))
     (unless (memq symbol *multiple-value-functions*)
       (puthash symbol t *single-value-functions*))))
 

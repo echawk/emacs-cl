@@ -188,9 +188,11 @@
 (defun CONSTANTP (object &optional env)
   (unless env
     (setq env *global-environment*))
-  (cond
-    ((KEYWORDP object))
-    ((symbolp object)
-     (memq object *constants*))
-    ((atom object))
-    ((quoted-object-p object))))
+  (if (cond
+	((KEYWORDP object))
+	((symbolp object)
+	 (memq object *constants*))
+	((atom object))
+	((quoted-object-p object)))
+      'T
+      nil))

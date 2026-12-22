@@ -77,7 +77,10 @@ stands for the default."
     ((T)	(make-vector size initial-element))
     (CHARACTER	(make-string size (if initial-element
 				      (CHAR-CODE initial-element)
-				      0)))
+				      0)
+			    ;; A unibyte string would store the characters
+			    ;; from 128 to 255 as raw bytes.
+			    t))
     (BIT	(make-bit-vector size (or initial-element 0)))
     ((nil)	nil)))
 
@@ -215,7 +218,7 @@ elements of ARRAY, disregarding any fill pointer, or nil if there's none."
 	      (storage (array-own-storage string)))
 	  (cond
 	    ((null storage)
-	     (let ((new (make-string size 0)))
+	     (let ((new (make-string size 0 t)))
 	       (dotimes (i size)
 		 (aset new i (CHAR-CODE (CHAR string i))))
 	       new))
@@ -508,8 +511,8 @@ elements of ARRAY, disregarding any fill pointer, or nil if there's none."
        (if (integerp dims) dims (apply #'* dims))))))
 
 (defun ARRAYP (object)
-  (or (stringp object)
-      (bit-vector-p object)
+  (if (or (stringp object) (bit-vector-p object))
+      T
       (and (vectorp object)
 	   (> (length object) 0)
 	   (case (aref object 0)
@@ -662,7 +665,7 @@ elements of ARRAY, disregarding any fill pointer, or nil if there's none."
 	(dotimes (i length)
 	  (storage-set type new i (header-aref vector i)))
 	(if (stringp old)
-	    (setq new (concat old (make-string (- size length) 0)))
+	    (setq new (concat old (make-string (- size length) 0 t)))
 	    (dotimes (i length)
 	      (aset new i (aref old i)))))
     (setf (vector-storage vector) new
@@ -670,8 +673,8 @@ elements of ARRAY, disregarding any fill pointer, or nil if there's none."
 	  (vector-size vector) size)))
 
 (defun VECTORP (object)
-  (or (stringp object)
-      (bit-vector-p object)
+  (if (or (stringp object) (bit-vector-p object))
+      T
       (and (vectorp object)
 	   (> (length object) 0)
 	   (case (aref object 0)
@@ -776,8 +779,10 @@ of ARRAY1 and ARRAY2.  Deliver the result as the BIT- functions do."
   (bit-operation (lambda (x y) (bool-vector-not x)) array array result))
 
 (defun BIT-VECTOR-P (object)
-  (or (bit-vector-p object)
-      (vector-and-typep object 'BIT-VECTOR)))
+  (if (or (bit-vector-p object)
+	  (vector-and-typep object 'BIT-VECTOR))
+      T
+      nil))
 
 (defun SIMPLE-BIT-VECTOR-P (object)
-  (bit-vector-p object))
+  (if (bit-vector-p object) T nil))

@@ -51,7 +51,7 @@
   (let ((pass t))
     (format t "~&Test ~A: " name)
     (write-string "                                        " nil
-		  :start (length name))
+		  :start (min 40 (length name)))
     (let ((actual (ignore-errors (eval form))))
       (if (deftest-equal actual result)
 	  (incf *pass*)
@@ -162,6 +162,100 @@
       (write-string "again" output)
       (list first empty (get-output-stream-string output))))
   ("héλ" "" "again"))
+
+(deftest "opening files honors :if-exists, :if-does-not-exist and aborts"
+  (let ((file "temporary.dat"))
+    (flet ((contents ()
+             (with-open-file (s file) (read-line s nil :empty)))
+           (file-error-p (function)
+             (handler-case (progn (funcall function) nil)
+               (file-error () t))))
+      (when (probe-file file) (delete-file file))
+      (unwind-protect
+           (list (file-error-p (lambda () (open file)))
+                 (open file :direction :probe)
+                 (block nil
+                   (with-open-file (s file :direction :output)
+                     (write-string "lost" s)
+                     (return (not (null (probe-file file))))))
+                 (probe-file file)
+                 (with-open-file (s file :direction :output)
+                   (write-string "abcdef" s)
+                   (file-position s))
+                 (file-error-p (lambda () (open file :direction :output)))
+                 (open file :direction :output :if-exists nil)
+                 (with-open-file (s file :direction :output :if-exists :append)
+                   (write-string "gh" s)
+                   (contents))
+                 (with-open-file (s file :direction :io :if-exists :overwrite)
+                   (list (read-char s) (write-char #\X s) (read-char s)
+                         (file-position s 0) (read-line s) (file-length s)))
+                 (block nil
+                   (with-open-file (s file :direction :output
+                                           :if-exists :supersede)
+                     (return (contents))))
+                 (contents))
+        (when (probe-file file) (delete-file file)))))
+  (#t nil #t nil 6 #t nil "abcdef" (#\a #\X #\c #t "aXcdefgh" 8)
+   "aXcdefgh" "aXcdefgh"))
+
+(deftest "binary files keep integers of any width"
+  (let ((file "temporary.dat"))
+    (unwind-protect
+         (mapcar (lambda (type)
+                   (with-open-file (s file :direction :output :element-type type
+                                           :if-exists :supersede)
+                     (write-byte 1 s)
+                     (write-sequence '(7 0) s)
+                     (unless (subtypep type 'unsigned-byte)
+                       (write-byte -5 s)))
+                   (with-open-file (s file :element-type type)
+                     (let ((v (make-array 4 :initial-element nil)))
+                       (list (file-length s)
+                             (read-sequence v s)
+                             v
+                             (progn (file-position s 1) (read-byte s))
+                             (file-position s)))))
+                 '((unsigned-byte 8) (signed-byte 16) (integer -5 100000)
+                   (unsigned-byte 70)))
+      (when (probe-file file) (delete-file file))))
+  ((3 3 #(1 7 0 nil) 7 2) (4 4 #(1 7 0 -5) 7 2) (4 4 #(1 7 0 -5) 7 2)
+   (3 3 #(1 7 0 nil) 7 2)))
+
+(deftest "composite streams use the streams they're made of"
+  (let ((out (make-string-output-stream)))
+    (list (with-input-from-string (*standard-input* "ab")
+            (let ((in (make-synonym-stream '*standard-input*)))
+              (list (read-char in) (peek-char nil in) (read-char)
+                    (read-char in nil :eof))))
+          (let ((echo (make-echo-stream (make-string-input-stream "xyz") out)))
+            (list (peek-char nil echo) (get-output-stream-string out)
+                  (read-char echo) (unread-char #\x echo) (read-line echo)
+                  (get-output-stream-string out)))
+          (let ((s (make-concatenated-stream (make-string-input-stream "ab")
+                                             (make-string-input-stream "c"))))
+            (list (read-line s) (listen s)))
+          (let ((s (make-two-way-stream (make-string-input-stream "q") out)))
+            (write-line "w" s)
+            (list (fresh-line s) (read-char s) (get-output-stream-string out)))
+          (handler-case (read-char (make-string-output-stream))
+            (type-error () :type-error))
+          (let ((s (make-string-input-stream "a")))
+            (close s)
+            (handler-case (read-char s)
+              (stream-error () :stream-error)))))
+  ((#\a #\b #\b :eof) (#\x "" #\x nil "xyz" "xyz") ("abc" nil)
+   (nil #\q "w
+") :type-error :stream-error))
+
+(deftest "strings made with a size hold characters above 127"
+  (let ((string (make-string 2 :initial-element #\a))
+        (vector (make-array 2 :element-type 'character :fill-pointer 0)))
+    (setf (char string 1) (code-char 233))
+    (vector-push #\a vector)
+    (vector-push (code-char 233) vector)
+    (list (equal string vector) (equal string (coerce vector 'simple-string))))
+  (#t #t))
 
 (deftest "standard cons functions use Constrictor after bootstrap"
   (list (eq #'cl:copy-tree #'constrictor:copy-tree)
@@ -361,6 +455,100 @@
         (remove-if #'oddp #((1) (2) (3)) :key #'first)
         (remove-if-not #'oddp #(1 2 3)))
   (#(1 3 4 7) (1 4 5 7) #(1 3 4) "ac" #*11 #((2)) #(1 3)))
+
+(deftest "tree substitution with keys and shared predicates"
+  (list (sublis '((t . "yes")) '(a 2 (3 4)) :key (lambda (x) (and (integerp x) (evenp x))))
+        (sublis '((1 . x) (2 . y)) '(1 (2 3) . 1))
+        (subst-if-not 'x #'consp '(1 (2)))
+        (nsubst-if-not 'x #'listp (list 1 (list 2 "a") nil))
+        (subst 'x 3 '(1 2 3 4) :test #'equal)
+        (length (subst 1 2 (make-list 50000 :initial-element 2)))
+        (tree-equal '(1 (2 . 3)) '(1 (2 . 4)))
+        (tree-equal '(1 ("a")) '(1 ("A")) :test-not (lambda (x y) (eql x 5))))
+  ((a "yes" (3 "yes")) (x (y 3) . x) (x (x . x) . x) (x (x x) nil)
+   (1 2 x 4) 50000 nil #t))
+
+(deftest "set operations apply the key to both lists and keep the order of arguments"
+  (flet ((ordered (function)
+           (sort (funcall function (list 1 2 3) (list 13 14 15)
+                          :test (lambda (x y) (assert (< x 10 y)) (= (+ x 10) y)))
+                 #'<))
+         (type-error-p (function)
+           (handler-case (progn (funcall function) nil)
+             (type-error () t))))
+    (list (ordered #'union) (ordered #'intersection)
+          (ordered #'set-difference) (ordered #'set-exclusive-or)
+          (union '((a 1)) '((a 2)) :key #'car)
+          (subsetp '((a . 1)) '((b . 1) (a . 2)) :key #'car)
+          (adjoin '(a 1) '((a 2)) :key #'car)
+          (rassoc-if-not #'evenp '((a . 2) nil (b . 3)))
+          (type-error-p (lambda () (union '(1 . 2) nil)))
+          (type-error-p (lambda () (nthcdr -1 '(1))))
+          (type-error-p (lambda () (nthcdr 3 '(1 . 2))))
+          (type-error-p (lambda () (mapcar #'1+ '(1 . 2))))
+          (handler-case (union nil nil :bad t)
+            (program-error () t))))
+  ((1 2 13 14 15) (3) (1 2) (1 2 14 15) ((a 2)) #t ((a 2)) (b . 3)
+   #t #t #t #t #t))
+
+(deftest "substitution on all sequences honors bounds, count and direction"
+  (list (substitute 'x 1 '(1 2 1 1) :count 1)
+        (substitute 'x 1 '(1 2 1 1) :count 2 :from-end t)
+        (substitute 'x 1 #(1 2 1 1) :start 1 :end 3)
+        (substitute-if #\- #'upper-case-p "aBcDE" :count 2 :from-end t)
+        (substitute-if-not 'x #'oddp '(1 2 3 4) :key #'1+)
+        (nsubstitute-if-not 1 #'zerop (copy-seq #*0110))
+        (nsubstitute 'x 1 (list 1 2 1) :count -1)
+        (let* ((list (list 1 2 1))
+               (new (substitute 'x 1 list)))
+          (list list new)))
+  ((x 2 1 1) (1 2 x x) #(1 2 x 1) "aBc--" (x 2 x 4) #*0110 (1 2 1)
+   ((1 2 1) (x 2 x))))
+
+(deftest "searching from the end and mismatches"
+  (list (find-if #'oddp '(1 2 3 4) :from-end t :end 2)
+        (position 1 #(1 1 1) :from-end t :start 1 :end 2)
+        (position-if #'oddp '(1 2 3) :start 1 :from-end t :end 2)
+        (search "ab" "ababab" :from-end t :end2 5)
+        (search '(1) '(1 2 1) :start2 1)
+        (search "" "abc" :from-end t)
+        (mismatch "abc" "xbc" :from-end t)
+        (mismatch "xabc" "abc" :from-end t)
+        (mismatch '(1 2 3) #(1 2))
+        (mismatch "abc" "abc" :from-end t))
+  (1 1 nil 2 2 3 1 1 2 nil))
+
+(deftest "duplicates are removed at the right end, within bounds"
+  (list (remove-duplicates '(a b a c a))
+        (remove-duplicates '(a b a c a) :from-end t)
+        (remove-duplicates #(a a b a a) :start 1 :end 4)
+        (remove-duplicates '(1 2 5 3) :test #'<)
+        (remove-duplicates "aBAb" :test #'char-equal :from-end t))
+  ((b c a) (a b c) #(a b a a) (5 3) "aB"))
+
+(deftest "sequence functions check indices, types and lengths"
+  (flet ((type-errors (&rest functions)
+           (mapcar (lambda (function)
+                     (handler-case (progn (funcall function) :none)
+                       (type-error () t)))
+                   functions)))
+    (type-errors (lambda () (elt '(1 2) 2))
+                 (lambda () (elt (vector 1 2) -1))
+                 (lambda () (elt (make-array 3 :fill-pointer 1) 2))
+                 (lambda () (find 1 '(3 . 2)))
+                 (lambda () (subseq '(1 2) 1 3))
+                 (lambda () (fill (list 1 2) 0 :start 2 :end 1))
+                 (lambda () (make-sequence '(vector * 2) 3))
+                 (lambda () (concatenate '(string 3) "ab"))
+                 (lambda () (merge 'symbol (list 1) (list 2) #'<))
+                 (lambda () (map 'integer #'identity '(1)))))
+  (t t t t t t t t t t))
+
+(deftest "map-into sets the fill pointer"
+  (let ((vector (make-array 5 :fill-pointer 1 :initial-element 0)))
+    (map-into vector #'+ '(1 2 3) #(10 20 30 40))
+    (list vector (map-into (list 1 2 3) #'1+ '(5)) (elt vector 2)))
+  (#(11 22 33) (6 2 3) 33))
 
 (deftest "destructuring-bind"
   (list
@@ -786,7 +974,8 @@
 
 (deftest "compile-file"
   (progn
-    (with-open-file (f "temporary.lisp" :direction :output)
+    (with-open-file (f "temporary.lisp" :direction :output
+                                     :if-exists :supersede)
       (format f "(defun foo () #*11111111111010110101)~@
                  (defvar *bar* '#1=(1 . 1))~@
 		 (defun bar () (let ((*bar* t)) (foo)))~@
@@ -839,7 +1028,8 @@
 
 (defun values-in-all-modes (form)
   "The values of FORM, if the interpreter, COMPILE and COMPILE-FILE agree."
-  (with-open-file (f "temporary.lisp" :direction :output)
+  (with-open-file (f "temporary.lisp" :direction :output
+                                     :if-exists :supersede)
     (format f "(defun form-in-file () ~S)" form))
   (let* ((*error-output* (make-broadcast-stream))
          (file (compile-file "temporary.lisp"))
@@ -1102,7 +1292,8 @@
   (list (load-time-value (list 1 2 3))
 	(progn
 	  (fmakunbound '*value*)
-	  (with-open-file (f "temporary.lisp" :direction :output)
+	  (with-open-file (f "temporary.lisp" :direction :output
+                                     :if-exists :supersede)
 	    (format f "(defparameter *value* (list 1 2 3))~@
                        (defparameter *load-time-value*~@
 				     (load-time-value *value*))"))
@@ -1203,6 +1394,60 @@
       (delete-package foo-package)
       (delete-package bar-package)))
   nil)
+
+(deftest "package operators signal name conflicts that can be continued"
+  (flet ((conflict-p (function)
+           (block nil
+             (handler-bind ((package-error
+                              (lambda (c)
+                                (return (not (null (find-restart 'continue c)))))))
+               (funcall function)
+               nil)))
+         (names (symbols)
+           (mapcar (lambda (s) (list (package-name (symbol-package s))
+                                     (symbol-name s)))
+                   symbols)))
+    (dolist (name '("CONFLICT-C" "CONFLICT-B" "CONFLICT-A"))
+      (when (find-package name) (delete-package name)))
+    (let* ((a (make-package "CONFLICT-A" :use nil))
+           (b (make-package "CONFLICT-B" :use nil))
+           (c (make-package "CONFLICT-C" :use (list a)))
+           (ax (intern "X" a))
+           (bx (intern "X" b)))
+      (export ax a)
+      (export bx b)
+      (list (package-used-by-list a)
+            (conflict-p (lambda () (use-package b c)))
+            (conflict-p (lambda () (import bx c)))
+            (conflict-p (lambda () (make-package "CONFLICT-A")))
+            (conflict-p (lambda () (delete-package a)))
+            (conflict-p (lambda () (export bx a)))
+            (handler-bind ((package-error #'continue))
+              (use-package b c))
+            (names (package-shadowing-symbols c))
+            (multiple-value-list (unintern bx c))
+            (shadowing-import bx c)
+            (names (package-shadowing-symbols c))
+            (conflict-p (lambda () (unintern bx c)))
+            (let ((seen '()))
+              (do-symbols (s c) (push s seen))
+              (names seen))
+            (eq (rename-package c "CONFLICT-D" '("CONFLICT-C")) c)
+            (eq (find-package "CONFLICT-D") c)
+            (delete-package c) (package-name c) (package-used-by-list a)
+            (find-package "CONFLICT-C"))))
+  ((#t) #t #t #t #t #t #t (("CONFLICT-A" "X")) (nil) #t (("CONFLICT-B" "X"))
+   #t (("CONFLICT-B" "X")) #t #t #t nil nil nil))
+
+(deftest "defpackage checks its options"
+  (mapcar (lambda (options)
+            (handler-case (progn (macroexpand `(defpackage "CHECKED" ,@options))
+                                 nil)
+              (program-error () t)))
+          '(((:use) (:export "A" "B")) ((:foo)) ((:size 1) (:size 2))
+            ((:shadow "A") (:intern "A")) ((:intern "A") (:export "A"))
+            ((:import-from "CL" "CAR") (:shadowing-import-from "CL" "CAR"))))
+  (nil #t #t #t #t #t))
 
 (deftest "shadowing-import"
   (let* ((foo-package (make-package "foo" :use ()))
@@ -1482,6 +1727,62 @@
 (defmacro foo1 (&whole w) (cdr w))
 (defmacro foo2 (&whole w x) `(cons ',x ',w))
 (defmacro foo3 (&rest x) `',x)
+
+(deftest "malformed tokens and macro characters are reader errors"
+  (remove :reader-error
+          '("." "(.)" "(a .)" "(. b)" "(a . b c)" "#(1 . 2)" "..." "a:b:c" "a:"
+            "::a" "cl::" "no-such-package:a" "cl:no-such-symbol" ")" "," "#)"
+            "#<" "# " "#2*011" "#1*" "#*012" "#:a:b" "1/0" "1e999" "#\\foo"
+            "#1(1 2)" "#2r3" "#1#" "#1=#1#")
+          :key (lambda (string)
+                 (handler-case (read-from-string string)
+                   (reader-error (c)
+                     (if (streamp (stream-error-stream c)) :reader-error c)))))
+  nil)
+
+(deftest "tokens keep escaped characters out of case conversion and syntax"
+  (let ((*readtable* (copy-readtable nil)))
+    (flet ((names (case)
+             (setf (readtable-case *readtable*) case)
+             (mapcar (lambda (string)
+                       (symbol-name (read-from-string string)))
+                     '("abc" "ABC" "aBc" "a|b|c" "\\abc" "||" "|.|" "1\\2"))))
+      (let ((results (mapcar #'names '(:invert :downcase :preserve :upcase))))
+        (append results
+                (list (multiple-value-list (read-from-string "abc def"))
+                      (multiple-value-list
+                       (read-from-string "abc def" t nil
+                                         :preserve-whitespace t))
+                      (read-from-string "(a . |.|)")
+                      (read-from-string "#|a#|b|#|# 5"))))))
+  (("ABC" "abc" "aBc" "AbC" "aBC" "" "." "12")
+   ("abc" "abc" "abc" "abc" "abc" "" "." "12")
+   ("abc" "ABC" "aBc" "abc" "abc" "" "." "12")
+   ("ABC" "ABC" "ABC" "AbC" "aBC" "" "." "12")
+   (abc 4) (abc 3) (a . |.|) 5))
+
+(deftest "copying syntax copies macro and dispatch functions"
+  (let ((*readtable* (copy-readtable nil)))
+    (set-syntax-from-char #\! #\#)
+    (set-syntax-from-char #\% #\')
+    (set-dispatch-macro-character #\! #\z
+                                  (lambda (stream char n)
+                                    (declare (ignore stream))
+                                    (list char n)))
+    (list (read-from-string "!12Z") (read-from-string "!(1 2)")
+          (read-from-string "%a")
+          (get-dispatch-macro-character #\# #\Z)
+          (get-macro-character #\a)
+          (handler-case (get-dispatch-macro-character #\a #\b)
+            (error () :not-dispatching))))
+  ((#\Z 12) #(1 2) (quote a) nil nil :not-dispatching))
+
+(deftest "labels in nested and circular structure"
+  (let ((x (read-from-string "#1=(a #2=(b #2# . #1#) #(#1#) #2#)")))
+    (list (eq x (cddr (second x))) (eq (second x) (second (second x)))
+          (eq x (aref (third x) 0)) (eq (second x) (fourth x))
+          (read-from-string "(#1=(nil) #1#)")))
+  (#t #t #t #t ((nil) (nil))))
 
 (deftest "destructuring binds sequentially and checks its argument"
   (let ((outer 5))
@@ -2235,6 +2536,33 @@
         (eq (minusp -1) (null nil)))
   (#t #t #t))
 
+(deftest "hash table attributes, and keys that equalp but not equal compares"
+  (let ((table (make-hash-table :test 'equalp)))
+    (setf (gethash "Abc" table) 1
+          (gethash 0.0 table) 2
+          (gethash #(1 #\a) table) 3)
+    (list (gethash "aBC" table) (gethash #(#\A #\b #\C) table)
+          (gethash -0.0 table) (gethash 0 table) (gethash #(1.0 #\A) table)
+          (mapcar (lambda (test) (hash-table-test (make-hash-table :test test)))
+                  '(eq eql equal equalp))
+          (typep (hash-table-rehash-size table) '(or (integer 1) (float (1.0))))
+          (typep (hash-table-rehash-threshold table) '(real 0 1))
+          (remhash 0 table) (remhash 'none table)
+          (= (sxhash (make-symbol "A")) (sxhash (make-symbol "A")))))
+  (1 1 2 2 3 (eq eql equal equalp) #t #t #t nil #t))
+
+(deftest "predicates return T, and symbol functions check their arguments"
+  (list (vectorp "a") (arrayp #*1) (bit-vector-p #*1) (simple-vector-p #(1))
+        (floatp 1.0) (characterp #\a) (constantp 1) (boundp '*package*)
+        (hash-table-p (make-hash-table)) (keywordp :a) (packagep *package*)
+        (get (let ((s (make-symbol "S"))) (setf (get s 'a) 'b) s) 'b :default)
+        (mapcar (lambda (f)
+                  (handler-case (funcall f 1)
+                    (type-error () :type-error)))
+                (list #'symbol-package #'make-symbol #'gentemp #'boundp)))
+  (t t t t t t t t t t t :default
+   (:type-error :type-error :type-error :type-error)))
+
 (deftest "equal hash keys containing mutable identity objects"
   (let* ((vector (vector 0))
          (key (list vector))
@@ -2421,6 +2749,67 @@ DONE" #t nil :closed))
           (length (package-shadowing-symbols package))
           (eq (find-symbol "CONS" package) 'cons)))
   (nil :internal 2 #t))
+
+(deftest "pathname merging, matching and namestrings"
+  (let ((d (make-pathname :directory '(:absolute "a" "b") :name "n" :type "t")))
+    (list (mapcar #'namestring
+                  (list (merge-pathnames "x/y" d) (merge-pathnames "c/" "d/e")
+                        (merge-pathnames
+                         (make-pathname :directory '(:relative :back "z")) d)
+                        "foo." ".emacs" "a.b.c"
+                        (translate-pathname "/a/b/c.d" "/a/**/*.*" "/z/**/*.e")
+                        (make-pathname :name "FOO" :type "Lisp" :case :common)))
+          (file-namestring "x/a.b") (directory-namestring "a.b")
+          (enough-namestring "/a/b/c.d" d) (enough-namestring "/a/b/x/c.d" d)
+          (enough-namestring "/a/c/c.d" d)
+          (pathname-match-p "/a/b/c.d" "/a/**/*.d")
+          (pathname-match-p "/a/b/c.d" "/x/*/*.d")
+          (wild-pathname-p "a/*/b") (wild-pathname-p "a/*/b" :name)
+          (pathname-name "foo" :case :common)
+          (multiple-value-list (parse-namestring "xxfoo.bar" nil d :start 2))
+          (handler-case (pathname (make-string-input-stream ""))
+            (type-error () :type-error))))
+  (("/a/b/x/y.t" "d/c/e" "/a/z/n.t" "foo." ".emacs" "a.b.c" "/z/b/c.e"
+    "foo.Lisp")
+   "a.b" "" "c.d" "x/c.d" "/a/c/c.d" t nil t nil "FOO" (#p"foo.bar" 9)
+   :type-error))
+
+(deftest "files through logical and wild pathnames"
+  (let ((root (namestring (truename "."))))
+    (setf (logical-pathname-translations "filetest")
+          `(("**;*.*.*" ,(concatenate 'string root "temporary-dir/**/*.*"))))
+    (flet ((names (list)
+             (sort (mapcar (lambda (p) (subseq (namestring p) (length root)))
+                           list)
+                   #'string<))
+           (file-error-p (function)
+             (handler-case (progn (funcall function) nil)
+               (file-error () t))))
+      (unwind-protect
+           (list (nth-value 1 (ensure-directories-exist "filetest:a;b;x.txt"))
+                 (nth-value 1 (ensure-directories-exist "filetest:a;b;x.txt"))
+                 (with-open-file (s "filetest:a;b;x.txt" :direction :output)
+                   (list (namestring (pathname s))
+                         (names (list (truename s)))))
+                 (names (directory "filetest:**;*.*"))
+                 (names (directory "temporary-dir/*/*/*.txt"))
+                 (names (mapcar #'second
+                                (list (multiple-value-list
+                                       (rename-file "filetest:a;b;x.txt"
+                                                    "filetest:a;b;y.txt")))))
+                 (names (list (probe-file "temporary-dir/a")))
+                 (probe-file "filetest:a;b;x.txt")
+                 (delete-file "filetest:a;b;y.txt")
+                 (file-error-p (lambda () (truename "filetest:a;b;y.txt")))
+                 (file-error-p (lambda () (probe-file "*.txt")))
+                 (file-error-p (lambda () (open "*.txt")))
+                 (file-error-p (lambda () (directory "/../x"))))
+        (el:|delete-directory| (concatenate 'string root "temporary-dir")
+                               el:t))))
+  (#t nil ("FILETEST:A;B;X.TXT.NEWEST" ("temporary-dir/a/b/x.txt"))
+   ("temporary-dir/a/" "temporary-dir/a/b/" "temporary-dir/a/b/x.txt")
+   ("temporary-dir/a/b/x.txt") ("temporary-dir/a/b/x.txt") ("temporary-dir/a/")
+   nil #t #t #t #t #t))
 
 (deftest "logical pathnames parse, print, merge and translate"
   (progn

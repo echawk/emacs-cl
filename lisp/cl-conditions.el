@@ -477,10 +477,27 @@
 (DEFINE-CONDITION UNBOUND-SLOT (CELL-ERROR) (INSTANCE))
 
 (DEFINE-CONDITION PACKAGE-ERROR (ERROR) (PACKAGE))
+(DEFINE-CONDITION SIMPLE-PACKAGE-ERROR (PACKAGE-ERROR)
+  (FORMAT-CONTROL FORMAT-ARGUMENTS))
 
 (DEFINE-CONDITION STREAM-ERROR (ERROR) (STREAM))
 (DEFINE-CONDITION END-OF-FILE (STREAM-ERROR) ())
 (DEFINE-CONDITION READER-ERROR (STREAM-ERROR) ()) ;Also PARSE-ERROR.
+(DEFINE-CONDITION SIMPLE-READER-ERROR (READER-ERROR)
+  (FORMAT-CONTROL FORMAT-ARGUMENTS))
+
+;;; A structure includes one other, so these types enumerate the conditions
+;;; that have them as a second parent.
+(ensure-type 'SIMPLE-CONDITION
+	     (lambda (object _env)
+	       (some (lambda (name) (structure-instance-p object name))
+		     '(SIMPLE-ERROR SIMPLE-WARNING SIMPLE-TYPE-ERROR
+		       SIMPLE-PACKAGE-ERROR SIMPLE-READER-ERROR
+		       SIMPLE-CONDITION))))
+(ensure-type 'PARSE-ERROR
+	     (lambda (object _env)
+	       (or (structure-instance-p object 'PARSE-ERROR)
+		   (structure-instance-p object 'READER-ERROR))))
 
 ;;; A structure includes one other, so these types enumerate the conditions
 ;;; that have them as a second parent.

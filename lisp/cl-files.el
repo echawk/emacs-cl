@@ -1,4 +1,4 @@
-;;;; -*- mode: emacs-lisp; lexical-binding: nil -*-
+;;;; -*- mode: emacs-lisp; lexical-binding: t -*-
 ;;;
 ;;; Copyright (C) 2003, 2004 Lars Brinkhoff.
 ;;; This file implements operators in chapter 20, Files.
@@ -8,110 +8,155 @@
 (defun file-error (pathname)
   (ERROR 'FILE-ERROR (kw PATHNAME) pathname))
 
-(defun wild-directories (name dir pathname files)
-  (if (null dir)
-      (nconc (DIRECTORY (MERGE-PATHNAMES name pathname)) files)
-      (let ((component (first dir)))
-	(setq dir (rest dir))
-	(cond
-	  ((eq component (kw WILD))
-	   (dolist (file (directory-files name) files)
-	     (unless (or (string= file ".") (string= file ".."))
-	       (setq file (concat name file "/"))
-	       (when (file-directory-p file)
-		 (setq files (wild-directories file dir pathname files))))))
-	  ((eq component (kw WILD-INFERIORS))
-	   (setq files (wild-directories name dir pathname files))
-	   (dolist (file (directory-files name) files)
-	     (unless (or (string= file ".") (string= file ".."))
-	       (setq file (concat name file "/"))
-	       (when (file-directory-p file)
-		 (setq files (wild-directories
-			      file (cons (kw WILD-INFERIORS) dir)
-			      pathname files))))))
-	  ((eq component (kw UP))
-	   (wild-directories (concat name "../") dir pathname files))
-	  ((eq component (kw BACK))
-	   (ERROR ":BACK isn't supported"))
-	  (t
-	   (let ((file (concat name component "/")))
-	     (if (file-directory-p file)
-		 (wild-directories file dir pathname files)
-		 files)))))))
+;;; DIRECTORY finds the files itself, instead of expanding a namestring, so
+;;; that the names of files can have characters that are special in patterns.
 
-(defun DIRECTORY (pathname-designator)
-  (let ((pathname (physical-pathname pathname-designator)))
-    (cond
-      ((WILD-PATHNAME-P pathname (kw DIRECTORY))
-	(let* ((dir (PATHNAME-DIRECTORY pathname))
-	       (x (pop dir))
-	       (name (cond
-		       ((eq x (kw ABSOLUTE)) "/")
-		       ((or (null x) (eq x (kw RELATIVE))) "./")
-		       (t (error "error")))))
-	  (wild-directories name dir pathname nil)))
-      ((and (null (PATHNAME-NAME pathname)) (null (PATHNAME-TYPE pathname)))
-       (when (file-directory-p (NAMESTRING pathname))
-         (list (TRUENAME pathname))))
-      (t
-       (let ((result nil)
-	      (dir (MAKE-PATHNAME (kw DIRECTORY)
-				  (PATHNAME-DIRECTORY pathname))))
-	  (dolist (file (directory-files (DIRECTORY-NAMESTRING pathname)))
-	    (setq file (MERGE-PATHNAMES file dir))
-	    (when (PATHNAME-MATCH-P file pathname)
-	      (push file result)))
-	  result)))))
+(defun matching-directories (base components)
+  "The existing directories below BASE, a host directory name, that match a
+list of directory components."
+  (if (null components)
+      (list base)
+      (let ((component (first components))
+	    (components (rest components)))
+	(cond
+	  ((memq component (list (kw WILD) (kw WILD-INFERIORS)))
+	   (append
+	    (when (eq component (kw WILD-INFERIORS))
+	      (matching-directories base components))
+	    (mappend (lambda (directory)
+		       (matching-directories
+			directory
+			(if (eq component (kw WILD))
+			    components
+			    (cons component components))))
+		     (subdirectories base (eq component (kw WILD-INFERIORS))))))
+	  (t
+	   (let ((directory (concat base
+				    (if (STRINGP component)
+					(el-string component)
+					"..")
+				    "/")))
+	     (when (file-directory-p directory)
+	       (matching-directories directory components))))))))
+
+(defun files-in-directory (directory)
+  (when (file-readable-p directory)
+    (directory-files directory nil "\\`\\(?:[^.]\\|\\.[^.]\\|\\.\\..\\)")))
+
+(defun subdirectories (directory recursivep)
+  (let ((result nil))
+    (dolist (file (files-in-directory directory) (nreverse result))
+      (let ((name (concat directory file)))
+	;; Links could lead back to a directory above.
+	(when (and (file-directory-p name)
+		   (not (and recursivep (file-symlink-p name))))
+	  (push (concat name "/") result))))))
+
+(defun check-directory-components (pathname)
+  (let ((previous nil))
+    (dolist (component (pathname-directory pathname))
+      (when (and (memq component (list (kw UP) (kw BACK)))
+		 (memq previous (list (kw ABSOLUTE) (kw WILD-INFERIORS))))
+	(file-error pathname))
+      (setq previous component))))
+
+(defun DIRECTORY (pathname-designator &rest keys)
+  (check-no-keywords keys)
+  (let* ((pathname (physical-pathname pathname-designator))
+	 (directory (pathname-directory pathname))
+	 (name (pathname-name pathname))
+	 (type (pathname-type pathname))
+	 (found (make-hash-table :test 'equal))
+	 (result nil))
+    (when (eq directory (kw WILD))
+      (setq directory (list (kw ABSOLUTE) (kw WILD-INFERIORS))))
+    (check-directory-components pathname)
+    (dolist (base (matching-directories
+		   (if (eq (first directory) (kw ABSOLUTE)) "/" "./")
+		   (remove-back-components (rest directory))))
+      (dolist (file (cond
+		      ((and (null name) (null type))
+		       (list base))
+		      ((wild-pathname-p pathname nil)
+		       (let ((files nil))
+			 (dolist (file (files-in-directory base)
+				       (nreverse files))
+			   (let ((x (parse-physical-namestring file)))
+			     (when (and (component-match-p (pathname-name x)
+							   name)
+					(component-match-p (pathname-type x)
+							   type))
+			       (push (concat base file) files))))))
+		      (t
+		       (let ((file (concat base (physical-file-namestring
+						 pathname))))
+			 (and (file-exists-p file)
+			      (list file))))))
+	(when (file-exists-p file)
+	  (let ((truename (host-truename file)))
+	    (unless (gethash truename found)
+	      (puthash truename t found)
+	      (push truename result))))))
+    (cl:values (mapcar #'PATHNAME (nreverse result)))))
+
+(defun host-truename (filename)
+  (let ((truename (file-truename filename)))
+    (if (file-directory-p truename)
+	(file-name-as-directory truename)
+	truename)))
 
 (defun PROBE-FILE (pathname-designator)
-  (let ((pathname (physical-pathname pathname-designator)))
-    (when (file-exists-p (NAMESTRING pathname))
-      (TRUENAME pathname))))
+  (let ((filename (physical-filename pathname-designator)))
+    (cl:values (if (file-exists-p filename)
+		   (parse-physical-namestring (host-truename filename))
+		   nil))))
 
 (cl:defun ENSURE-DIRECTORIES-EXIST (pathname-designator &KEY VERBOSE)
   (let* ((pathname (physical-pathname pathname-designator))
-	 (dir (DIRECTORY-NAMESTRING pathname)))
-    (when (or (eq (PATHNAME-HOST pathname) (kw WILD))
-	      (eq (PATHNAME-DEVICE pathname) (kw WILD))
-	      (or (memq (kw WILD) (PATHNAME-DIRECTORY pathname))
-		  (memq (kw WILD-INFERIORS) (PATHNAME-DIRECTORY pathname))))
-      (ERROR 'FILE-ERROR))
+	 (directory (DIRECTORY-NAMESTRING pathname)))
+    (when (or (wild-pathname-p pathname (kw HOST))
+	      (wild-pathname-p pathname (kw DEVICE))
+	      (wild-pathname-p pathname (kw DIRECTORY)))
+      (file-error (PATHNAME pathname-designator)))
     (cl:values pathname-designator
-	       (unless (file-exists-p dir)
-		 (make-directory dir t)
-		 T))))
+	       (unless (file-exists-p directory)
+		 (when VERBOSE
+		   (FORMAT T "~&; Creating directory ~A~%" directory))
+		 (with-host-errors (make-directory directory t))
+		 'T))))
+
+(defun existing-filename (pathname-designator)
+  (let ((filename (physical-filename pathname-designator)))
+    (unless (file-exists-p filename)
+      (file-error (PATHNAME pathname-designator)))
+    filename))
 
 (defun TRUENAME (pathname-designator)
-  (let ((pathname (physical-pathname pathname-designator)))
-    (PATHNAME (file-truename (NAMESTRING pathname)))))
+  (cl:values (parse-physical-namestring
+	      (host-truename (existing-filename pathname-designator)))))
 
 (defun FILE-AUTHOR (pathname-designator)
-  (let ((pathname (physical-pathname pathname-designator)))
-    (user-login-name (nth 2 (file-attributes (NAMESTRING pathname))))))
+  (cl:values (user-login-name
+	      (file-attribute-user-id
+	       (file-attributes (existing-filename pathname-designator))))))
 
 (defun FILE-WRITE-DATE (pathname-designator)
-  (let* ((pathname (physical-pathname pathname-designator))
-	 (filename (NAMESTRING pathname))
-	 (x (nth 5 (file-attributes filename)))
-	 (y (first x))
-	 (z (second x)))
-    (when (null x)
-      (file-error pathname))
-    (cl:+ (binary* y 65536) z universal-time-offset)))
+  (cl:values (+ (time-convert (file-attribute-modification-time
+			       (file-attributes
+				(existing-filename pathname-designator)))
+			      'integer)
+		universal-time-offset)))
 
 (defun RENAME-FILE (old-pathname-designator new-pathname-designator)
   (let* ((old-pathname (MERGE-PATHNAMES old-pathname-designator))
-	 (new-pathname (MERGE-PATHNAMES new-pathname-designator old-pathname)))
-    (rename-file (NAMESTRING (physical-pathname old-pathname))
-		 (NAMESTRING (physical-pathname new-pathname)) t)
-    (cl:values new-pathname (TRUENAME old-pathname) (TRUENAME new-pathname))))
+	 (new-pathname (MERGE-PATHNAMES new-pathname-designator old-pathname))
+	 (old-truename (TRUENAME old-pathname)))
+    (rename-file (existing-filename old-pathname)
+		 (physical-filename new-pathname) t)
+    (cl:values new-pathname old-truename (TRUENAME new-pathname))))
 
 (defun DELETE-FILE (pathname-designator)
-  (let* ((pathname (physical-pathname pathname-designator))
-	 (filename (NAMESTRING pathname)))
-    (if (file-exists-p filename)
-	(delete-file filename)
-	(file-error pathname))
-    T))
+  (delete-file (existing-filename pathname-designator))
+  (cl:values 'T))
 
 ;;; FILE-ERROR and FILE-ERROR-PATHNAME are defined in cl-conditions.el.
