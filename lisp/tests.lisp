@@ -871,11 +871,11 @@
       (storage-condition () :exhausted)))
   :exhausted)
 
-(deftest "describe works on symbols and conses"
+(deftest "describe works on objects of every kind"
   (mapcar (lambda (object)
             (plusp (length (with-output-to-string (s) (describe object s)))))
-          '(car t (1 2) 3 "s"))
-  (#t #t #t #t #t))
+          (list 'car t '(1 2) 3 "s" #(1 2) (make-condition 'type-error)))
+  (#t #t #t #t #t #t #t))
 
 (deftest "forms return the right number of values in all modes"
   (mapcar #'values-in-all-modes

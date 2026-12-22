@@ -1998,6 +1998,11 @@
 #+emacs-cl (fmakunbound 'describe-object)
 (defgeneric describe-object (object stream))
 (defmethod describe-object ((object standard-object) stream)
+  ;; Conditions and structures aren't Closette's own instances.
+  #+emacs-cl
+  (unless (el:|clos-instance-p| object)
+    (el:|built-in-describe-object| object stream)
+    (return-from describe-object (values)))
   (format stream "A Closette object~
              ~%Printed representation: ~S~
              ~%Class: ~S~
