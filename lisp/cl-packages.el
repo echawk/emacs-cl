@@ -202,8 +202,9 @@
     (do-list-designator (name symbol-names (cl:values T))
       (setq name (STRING name))
       (MULTIPLE-VALUE-BIND (sym status) (FIND-SYMBOL name package)
+	;; INTERN would return an inherited symbol instead of shadowing it.
 	(when (or (null status) (eq status kw:INHERITED))
-	  (setq sym (INTERN name package)))
+	  (setq sym (create-symbol-in-package name package)))
 	(pushnew sym (aref package 3))))))
 
 (defun* SHADOWING-IMPORT (symbols &optional (package-designator *PACKAGE*))
@@ -433,6 +434,19 @@
        (el-maphash (LAMBDA (,ignore ,var) ,@body)
 	           (package-table ,p)))))
 
+(defun create-symbol-in-package (name package)
+  "Create a symbol called NAME that is present in PACKAGE."
+  (let ((symbol (if (eq package *emacs-lisp-package*)
+		    (intern name)
+		  (make-symbol name))))
+    (setf (SYMBOL-PACKAGE symbol) package)
+    (unless (eq package *emacs-lisp-package*)
+      (setf (gethash name (package-table package)) symbol))
+    (when (eq package *keyword-package*)
+      (set symbol symbol)
+      (pushnew symbol (aref package 7)))
+    symbol))
+
 (cl:defun INTERN (name &OPTIONAL (package-designator *PACKAGE*))
   (let ((package (FIND-PACKAGE package-designator)))
     (when (null package)
@@ -440,16 +454,7 @@
     (MULTIPLE-VALUE-BIND (symbol found) (FIND-SYMBOL name package)
       (if found
 	  (cl:values symbol found)
-	  (let ((symbol (if (eq package *emacs-lisp-package*)
-			    (intern name)
-			    (make-symbol name))))
-	    (setf (SYMBOL-PACKAGE symbol) package)
-	    (unless (eq package *emacs-lisp-package*)
-	      (setf (gethash name (package-table package)) symbol))
-	    (when (eq package *keyword-package*)
-	      (set symbol symbol)
-	      (pushnew symbol (aref package 7)))
-	    (cl:values symbol nil))))))
+	  (cl:values (create-symbol-in-package name package) nil)))))
 
 (DEFVAR *PACKAGE* *cl-user-package*)
 
