@@ -183,6 +183,8 @@
 	 ((clos-find-class type)
 	  (clos-typep object (clos-find-class type)))
 	 (t (ERROR "Invalid typespec: ~A" type)))))
+    ((classp type)
+     (clos-typep object type))
     (t
      (type-error type '(OR SYMBOL CONS CLASS)))))
 

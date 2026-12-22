@@ -9,13 +9,9 @@
 
 ;;; Code:
 
-(setq *std-instance-tag* (FIND-SYMBOL "STD-INSTANCE" "CLOSETTE"))
-
 (dolist (name '("GENERIC-FUNCTION-METHODS" "METHOD-SPECIALIZERS"
                 "INTERN-EQL-SPECIALIZER" "EQL-SPECIALIZER-OBJECT"))
   (fset (FIND-SYMBOL name "MOP") (clos-function name)))
-(ensure-type (FIND-SYMBOL "EQL-SPECIALIZER" "MOP")
-             (lambda (object _env) (clos-call "EQL-SPECIALIZER-P" object)))
 
 ;;;; Callable instances use a host closure for invocation and a Closette
 ;;;; object for class identity and slots.
@@ -37,16 +33,8 @@
       (type-error function 'FUNCTION))
     (setcdr entry function)))
 
-(let ((class (FIND-SYMBOL "FUNCALLABLE-STANDARD-CLASS" "MOP"))
-      (object (FIND-SYMBOL "FUNCALLABLE-STANDARD-OBJECT" "MOP"))
-      (setter (FIND-SYMBOL "SET-FUNCALLABLE-INSTANCE-FUNCTION" "MOP")))
-  (EVAL `(PROGN
-           (DEFCLASS ,class (STANDARD-CLASS) ())
-           (DEFCLASS ,object (STANDARD-OBJECT FUNCTION) ()
-             (,(kw METACLASS) ,class))
-           (DEFMETHOD ALLOCATE-INSTANCE ((CLASS ,class))
-             (clos-wrap-funcallable-object (CALL-NEXT-METHOD)))))
-  (fset setter #'clos-set-funcallable-instance-function))
+(fset (FIND-SYMBOL "SET-FUNCALLABLE-INSTANCE-FUNCTION" "MOP")
+      #'clos-set-funcallable-instance-function)
 
 ;;;; DOCUMENTATION is extensible for user-defined function classes.
 
@@ -71,32 +59,6 @@
 	  (built-in-make-load-form OBJECT ENV))
 	(DEFMETHOD MAKE-LOAD-FORM ((OBJECT STANDARD-OBJECT) &OPTIONAL ENV)
 	  (ERROR 'ERROR))))
-
-;;;; Metaobject type names.  closette makes every class, built-in ones
-;;;; included, an instance of STANDARD-CLASS and has no
-;;;; BUILT-IN-CLASS, GENERIC-FUNCTION or METHOD classes; provide the ANSI
-;;;; type names on top of its model.
-
-(defconst clos-built-in-class-names
-  '(T SYMBOL SEQUENCE ARRAY NUMBER CHARACTER FUNCTION HASH-TABLE PACKAGE
-    PATHNAME READTABLE STREAM LIST NULL CONS VECTOR BIT-VECTOR STRING
-    COMPLEX INTEGER FLOAT REAL RATIONAL RATIO RANDOM-STATE LOGICAL-PATHNAME
-    BROADCAST-STREAM CONCATENATED-STREAM ECHO-STREAM FILE-STREAM
-    STRING-STREAM SYNONYM-STREAM TWO-WAY-STREAM))
-
-(ensure-type 'BUILT-IN-CLASS
-	     (lambda (obj _env)
-	       (and (classp obj)
-		    (memq (clos-call "CLASS-NAME" obj) clos-built-in-class-names)
-		    'T)))
-(ensure-type 'GENERIC-FUNCTION
-	     (lambda (obj _env) (TYPEP obj 'STANDARD-GENERIC-FUNCTION)))
-(ensure-type 'METHOD (lambda (obj _env) (TYPEP obj 'STANDARD-METHOD)))
-(ensure-type 'STRUCTURE-CLASS
-	     (lambda (obj _env)
-	       (and (classp obj)
-		    (gethash (clos-call "CLASS-NAME" obj) *structure-info*)
-		    'T)))
 
 ;;;; Conditions.  The built-in conditions are structures (see
 ;;;; cl-conditions.el), while DEFINE-CONDITION in Common Lisp code makes
@@ -192,7 +154,7 @@
 	       ,(mapcar (lambda (super)
 			  (if (clos-find-class super) super 'STRUCTURE-OBJECT))
 			supers)
-	       ())))))
+	       () (,(kw METACLASS) STRUCTURE-CLASS))))))
 
 (dolist (entry (reverse *initial-classes*))
   (clos-mirror-structure (car entry) (cdr entry)))

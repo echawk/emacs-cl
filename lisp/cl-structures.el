@@ -359,6 +359,21 @@
   (and (structurep object)
        (struct-subtypep (aref object 0) name)))
 
+(defun structure-slot-index (object name)
+  "The index of the slot called NAME, if OBJECT is a structure that has one."
+  (and (structurep object)
+       (let ((slots (struct-slots (aref object 0)))
+	     (index 1))
+	 (while (and slots (not (eq (slot-name (car slots)) name)))
+	   (setq slots (cdr slots)
+		 index (1+ index)))
+	 (and slots index))))
+
+(defun allocate-structure (name)
+  (let ((object (make-vector (1+ (length (struct-slots name))) nil)))
+    (aset object 0 name)
+    object))
+
 (defun structure-ref (object index name)
   "Read a slot, if OBJECT is a structure of type NAME."
   (if (structure-instance-p object name)

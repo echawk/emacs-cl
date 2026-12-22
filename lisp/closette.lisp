@@ -98,7 +98,7 @@
 
           class-direct-superclasses class-direct-slots
           class-precedence-list class-slots class-direct-subclasses
-          class-direct-methods
+          class-direct-methods class-finalized-p
           generic-function-name generic-function-lambda-list 
           generic-function-methods generic-function-discriminating-function
           generic-function-method-class
@@ -175,16 +175,17 @@
 ;;; kind of Lisp object that can be easily made to print whatever way we want.
 
 
-(defstruct (std-instance (:constructor allocate-std-instance (class slots))
-                   #+kcl (:constructor make-std-instance-for-sharp-s)
-                         (:predicate std-instance-p)
-                         #-emacs-cl (:print-function print-std-instance))
+(defstruct (std-instance (:constructor allocate-std-instance (class slots layout))
+                         (:predicate std-instance-p))
   class
-  slots)
+  slots
+  layout)
 
-(defun print-std-instance (instance stream depth)
-;   (declare (ignore depth))
-  (print-object instance stream))
+(setq el:|*std-instance-tag*| 'std-instance
+      el:|*precedence-list-name*| 'class-precedence-list)
+
+(defmacro instance-p (x)
+  `(el:|clos-raw-instance-p| ,x))
 
 ;;; Standard instance allocation
 
@@ -194,139 +195,150 @@
   (eq (slot-definition-allocation slot) ':instance))
 
 (defun std-allocate-instance (class)
-  (allocate-std-instance
-    class
-    (allocate-slot-storage (car (class-slot-layout class))
-                           secret-unbound-value)))
+  (let ((layout (class-slot-layout class)))
+    (allocate-std-instance class
+                           (allocate-slot-storage (car layout)
+                                                  secret-unbound-value)
+                           layout)))
 
-;;; Simple vectors are used for slot storage.
+;;; Host vectors are used for slot storage.
 
 (defun allocate-slot-storage (size initial-value)
-  (make-array size :initial-element initial-value))
+  (el:|make-vector| size initial-value))
 
 ;;; Standard instance slot access
 
-;;; N.B. The location of the effective-slots slots in the class metaobject for
-;;; standard-class must be determined without making any further slot
-;;; references.
+;;; A layout maps the names of a class's slots to the index of a local slot or
+;;; the cell of a shared one.  Each instance keeps the layout that it was
+;;; allocated with, so finding a slot needs no other slot references, not even
+;;; in standard-class itself.  The car is the number of local slots.
 
 (defvar the-slots-of-standard-class) ;standard-class's class-slots
 (defvar the-class-standard-class)    ;standard-class's class metaobject
 
+(defvar *standard-slot-metaclasses* ()
+  "Other metaclasses whose instances have ordinary slot access.")
+
 (defvar *class-slot-layouts*
   (el:|make-hash-table| 'el:|:test| 'el:|eq| 'el:|:weakness| 'el:|key|))
 
+(defun make-slot-layout (slots)
+  (let ((locations (el:|make-hash-table| 'el:|:test| 'el:|eq|))
+        (size 0))
+    (dolist (slot slots)
+      (el:|puthash| (slot-definition-name slot)
+                    (if (instance-slot-p slot)
+                        (prog1 size (incf size))
+                        (getf slot :shared-cell))
+                    locations))
+    (cons size locations)))
+
 (defun class-slot-layout (class)
   (or (el:|gethash| class *class-slot-layouts*)
-      (let ((locations (el:|make-hash-table| 'el:|:test| 'el:|eq|))
-            (size 0))
-        (dolist (slot (class-slots class))
-          (el:|puthash| (slot-definition-name slot)
-                        (if (instance-slot-p slot)
-                            (prog1 size (incf size))
-                            (getf slot :shared-cell))
-                        locations))
-        (el:|puthash| class (cons size locations) *class-slot-layouts*))))
+      (el:|puthash| class (make-slot-layout (class-slots class))
+                    *class-slot-layouts*)))
 
 (defun slot-location (class slot-name)
-  (if (and (eq slot-name 'effective-slots)
-           (eq class the-class-standard-class))
-      (position 'effective-slots the-slots-of-standard-class
-               :key #'slot-definition-name)
-      (el:|gethash| slot-name (cdr (class-slot-layout class)))))
+  (el:|gethash| slot-name (cdr (class-slot-layout class))))
 
 (defun slot-contents (slots location)
   (if (consp location)
       (car location)
-      (svref slots location)))
+      (el:|aref| slots location)))
 
 (defun (setf slot-contents) (new-value slots location)
   (if (consp location)
       (setf (car location) new-value)
-      (setf (svref slots location) new-value)))
+      (el:|aset| slots location new-value)))
 
-;; emacs-cl: emacs-cl has no funcallable instances, so a generic function
-;; is installed as its plain discriminating function.  Map that function
-;; back to its generic function metaobject so #'GF can be used wherever a
-;; generic function is expected (FIND-METHOD, GENERIC-FUNCTION-METHODS...).
-(defvar *funcallable-instances* (make-hash-table :test #'eq))
-
+;; emacs-cl: a funcallable instance is a host closure.  Its slots are in an
+;; instance that the closure stands for; see cl-clos.el.  Only the closure is
+;; visible to other code.
 (defun funcallable-instance-of (x)
-  (or (and (functionp x)
-           (or (gethash x *funcallable-instances*)
-               (el:|clos-funcallable-object| x)))
-      x))
+  (if (instance-p x)
+      x
+      (or (el:|clos-funcallable-object| x) x)))
 
-(defun std-slot-value (instance slot-name)
-  (let* ((class (class-of instance))
-         (location (slot-location class slot-name)))
+(defun standard-slots-p (instance)
+  "Whether INSTANCE is one whose slots don't need the -using-class functions."
+  (and (instance-p instance)
+       (let ((metaclass (std-instance-class (std-instance-class instance))))
+         (or (eq metaclass the-class-standard-class)
+             (el:|memq| metaclass *standard-slot-metaclasses*)))))
+
+(defun std-slot-value (object slot-name)
+  (let* ((instance (funcallable-instance-of object))
+         (location (el:|gethash| slot-name (cdr (std-instance-layout instance)))))
     (if location
         (let ((val (slot-contents (std-instance-slots instance) location)))
           (if (eq secret-unbound-value val)
-              (values (slot-unbound class instance slot-name))
+              (values (slot-unbound (class-of object) object slot-name))
               val))
-        (values (slot-missing class instance slot-name 'slot-value)))))
+        (values (slot-missing (class-of object) object slot-name 'slot-value)))))
 (defun slot-value (object slot-name)
-  (setq object (funcallable-instance-of object))
-  (if (eq (class-of (class-of object)) the-class-standard-class)
-      (std-slot-value object slot-name)
-      (slot-value-using-class (class-of object) object slot-name)))
+  (let ((instance (funcallable-instance-of object)))
+    (if (standard-slots-p instance)
+        (std-slot-value object slot-name)
+        (slot-value-using-class (class-of object) object slot-name))))
 
-(defun (setf std-slot-value) (new-value instance slot-name)
-  (let* ((class (class-of instance))
-         (location (slot-location class slot-name)))
+(defun (setf std-slot-value) (new-value object slot-name)
+  (let* ((instance (funcallable-instance-of object))
+         (location (el:|gethash| slot-name (cdr (std-instance-layout instance)))))
     (if location
         (setf (slot-contents (std-instance-slots instance) location) new-value)
-        (slot-missing class instance slot-name 'setf new-value)))
+        (slot-missing (class-of object) object slot-name 'setf new-value)))
   new-value)
 (defun (setf slot-value) (new-value object slot-name)
-  (setq object (funcallable-instance-of object))
-  (if (eq (class-of (class-of object)) the-class-standard-class)
-      (setf (std-slot-value object slot-name) new-value)
-      (setf-slot-value-using-class 
-        new-value (class-of object) object slot-name)))
+  (let ((instance (funcallable-instance-of object)))
+    (if (standard-slots-p instance)
+        (setf (std-slot-value object slot-name) new-value)
+        (setf-slot-value-using-class
+          new-value (class-of object) object slot-name))))
 
-(defun std-slot-boundp (instance slot-name)
-  (let* ((class (class-of instance))
-         (location (slot-location class slot-name)))
+(defun std-slot-boundp (object slot-name)
+  (let* ((instance (funcallable-instance-of object))
+         (location (el:|gethash| slot-name (cdr (std-instance-layout instance)))))
     (if location
-        (not (eq secret-unbound-value (slot-contents (std-instance-slots instance) location)))
-        (values (slot-missing class instance slot-name 'slot-boundp)))))
+        (not (eq secret-unbound-value
+                 (slot-contents (std-instance-slots instance) location)))
+        (not (null (slot-missing (class-of object) object slot-name
+                                 'slot-boundp))))))
 (defun slot-boundp (object slot-name)
-  (setq object (funcallable-instance-of object))
-  (if (eq (class-of (class-of object)) the-class-standard-class)
-      (std-slot-boundp object slot-name)
-      (slot-boundp-using-class (class-of object) object slot-name)))
+  (let ((instance (funcallable-instance-of object)))
+    (if (standard-slots-p instance)
+        (std-slot-boundp object slot-name)
+        (slot-boundp-using-class (class-of object) object slot-name))))
 
-(defun std-slot-makunbound (instance slot-name)
-  (let* ((class (class-of instance))
-         (location (slot-location class slot-name)))
+(defun std-slot-makunbound (object slot-name)
+  (let* ((instance (funcallable-instance-of object))
+         (location (el:|gethash| slot-name (cdr (std-instance-layout instance)))))
     (if location
-        (setf (slot-contents (std-instance-slots instance) location) secret-unbound-value)
-        (slot-missing class instance slot-name 'slot-makunbound)))
-  instance)
+        (setf (slot-contents (std-instance-slots instance) location)
+              secret-unbound-value)
+        (slot-missing (class-of object) object slot-name 'slot-makunbound)))
+  object)
 (defun slot-makunbound (object slot-name)
-  (setq object (funcallable-instance-of object))
-  (if (eq (class-of (class-of object)) the-class-standard-class)
-      (std-slot-makunbound object slot-name)
-      (slot-makunbound-using-class (class-of object) object slot-name)))
+  (let ((instance (funcallable-instance-of object)))
+    (if (standard-slots-p instance)
+        (std-slot-makunbound object slot-name)
+        (slot-makunbound-using-class (class-of object) object slot-name))))
 
-(defun std-slot-exists-p (instance slot-name)
-  (not (null (find slot-name (class-slots (class-of instance))
-                   :key #'slot-definition-name))))
+(defun std-slot-exists-p (object slot-name)
+  (let ((instance (funcallable-instance-of object)))
+    (not (null (el:|gethash| slot-name (cdr (std-instance-layout instance)))))))
 (defun slot-exists-p (object slot-name)
-  (setq object (funcallable-instance-of object))
-  (if (eq (class-of (class-of object)) the-class-standard-class)
-      (std-slot-exists-p object slot-name)
-      (slot-exists-p-using-class (class-of object) object slot-name)))
+  (let ((instance (funcallable-instance-of object)))
+    (if (standard-slots-p instance)
+        (std-slot-exists-p object slot-name)
+        (slot-exists-p-using-class (class-of object) object slot-name))))
 
 ;;; class-of
 
 (defun class-of (x)
-  (setq x (funcallable-instance-of x))
-  (if (std-instance-p x)
-      (std-instance-class x)
-      (built-in-class-of x)))
+  (let ((instance (funcallable-instance-of x)))
+    (if (instance-p instance)
+        (std-instance-class instance)
+        (built-in-class-of x))))
 
 ;;; N.B. This version of built-in-class-of is straightforward but very slow.
 
@@ -335,7 +347,7 @@
   ;; the class emacs-cl mirrors for each structure type; see cl-clos.el.
   (when (el:|structurep| x)
     (return-from built-in-class-of
-      (or (find-class (type-of x) nil) (find-class 'structure-object))))
+      (or (find-class (el:|aref| x 0) nil) (find-class 'structure-object))))
   (let ((name (el:|built-in-class-name| x)))
     (when name
       (return-from built-in-class-of (find-class name))))
@@ -374,7 +386,7 @@
 ;;; subclassp and sub-specializer-p
 
 (defun subclassp (c1 c2)
-  (not (null (find c2 (class-precedence-list c1)))))
+  (not (null (el:|clos-subclassp| c1 c2))))
 
 (defun sub-specializer-p (c1 c2 c-arg)
   (cond ((eql-specializer-p c1) (not (eql-specializer-p c2)))
@@ -383,26 +395,43 @@
          (let ((cpl (class-precedence-list c-arg)))
            (not (null (find c2 (cdr (member c1 cpl)))))))))
 
-(defstruct eql-specializer object)
+;;; An EQL specializer is an instance, but isn't made with make-instance.
+
+(defvar the-class-eql-specializer nil)
+
+(defun eql-specializer-p (x)
+  (and (instance-p x)
+       (eq (std-instance-class x) the-class-eql-specializer)))
+
+(defun eql-specializer-object (specializer)
+  (std-slot-value specializer 'object))
 
 (defvar *eql-specializers* (make-hash-table :test #'eql))
 
 (defun intern-eql-specializer (object)
   (or (gethash object *eql-specializers*)
-      (setf (gethash object *eql-specializers*)
-            (make-eql-specializer :object object))))
+      (let ((specializer (std-allocate-instance the-class-eql-specializer)))
+        (setf (std-slot-value specializer 'object) object
+              (std-slot-value specializer 'direct-methods) ()
+              (gethash object *eql-specializers*) specializer))))
+
+(defun specializer-direct-methods (specializer)
+  (slot-value specializer 'direct-methods))
+(defun (setf specializer-direct-methods) (new-value specializer)
+  (setf (slot-value specializer 'direct-methods) new-value))
 
 ;;;
 ;;; Class metaobjects and standard-class
 ;;;
 
-(defparameter the-defclass-standard-class  ;standard-class's defclass form
- '(defclass standard-class (class)
+(defparameter the-defclass-class  ;class's defclass form
+ '(defclass class (mop::specializer)
       ((name :initarg :name)              ; :accessor class-name
        (direct-superclasses               ; :accessor class-direct-superclasses
-        :initarg :direct-superclasses) 
-       (direct-slots)                     ; :accessor class-direct-slots
-       (direct-default-initargs)
+        :initform ())
+       (direct-slots :initform ())        ; :accessor class-direct-slots
+       (direct-default-initargs :initform ())
+       (default-initargs :initform ())    ; :accessor class-default-initargs
        (class-precedence-list)            ; :accessor class-precedence-list
        (effective-slots)                  ; :accessor class-slots
        (direct-subclasses :initform ())   ; :accessor class-direct-subclasses
@@ -435,6 +464,14 @@
 (defun (setf class-slots) (new-value class)
   (prog1 (setf (slot-value class 'effective-slots) new-value)
     (el:|remhash| class *class-slot-layouts*)))
+
+(defun class-direct-default-initargs (class)
+  (slot-value class 'direct-default-initargs))
+(defun class-default-initargs (class)
+  (slot-value class 'default-initargs))
+
+(defun class-finalized-p (class)
+  (not (null (class-precedence-list class))))
 
 (defun class-direct-subclasses (class)
   (slot-value class 'direct-subclasses))
@@ -517,29 +554,29 @@
      (list :direct-default-initargs
            `(list ,@(mapplist
                      (lambda (key form)
-                       `(cons ',key (lambda () ,form)))
+                       `(list ',key ',form (lambda () ,form)))
                      (cdr option)))))
     (t (list `',(car option) `',(cadr option)))))
 
 ;;; find-class
 
-(let ((class-table (make-hash-table :test #'eq)))
+(defun find-class (symbol &optional (errorp t) environment)
+  (declare (ignore environment))
+  (let ((class (el:|gethash| symbol el:|clos-classes|)))
+    (if (and (null class) errorp)
+        (error "No class named ~S." symbol)
+        class)))
 
-  (defun find-class (symbol &optional (errorp t) environment)
-    (declare (ignore environment))
-    (let ((class (gethash symbol class-table nil)))
-      (if (and (null class) errorp)
-          (error "No class named ~S." symbol)
-          class)))
+(defun (setf find-class) (new-value symbol &optional errorp environment)
+  (declare (ignore errorp environment))
+  (if new-value
+      (el:|puthash| symbol new-value el:|clos-classes|)
+      (el:|remhash| symbol el:|clos-classes|))
+  new-value)
 
-  (defun (setf find-class) (new-value symbol &optional errorp environment)
-    (declare (ignore errorp environment))
-    (setf (gethash symbol class-table) new-value))
-
-  (defun forget-all-classes ()
-    (clrhash class-table)
-    (values))
- ) ;end let class-table
+(defun forget-all-classes ()
+  (el:|clrhash| el:|clos-classes|)
+  (values))
 
 ;;; Ensure class
 
@@ -549,17 +586,42 @@
 ;; once -- including emacs-cl's own test harness, which evaluates every
 ;; test form once interpreted and once compiled.
 (defun ensure-class (name &rest all-keys
-                          &key (metaclass the-class-standard-class)
+                          &key (metaclass nil metaclassp) direct-superclasses
                           &allow-other-keys)
   (let ((previous (find-class name nil)))
-    (when (and previous (typep previous 'built-in-class))
+    (when (and previous (eq (class-of previous) the-class-built-in-class))
       (error 'program-error)))
-  (let ((class (apply (if (eq metaclass the-class-standard-class)
+  ;; A class inherits the ability to be called.
+  (unless metaclassp
+    (setq metaclass
+          (if (and the-class-funcallable-standard-class
+                   (find the-class-funcallable-standard-class
+                         direct-superclasses :key #'class-of))
+              the-class-funcallable-standard-class
+              the-class-standard-class)))
+  (let ((class (apply (if (standard-metaclass-p metaclass)
                           #'make-instance-standard-class
                           #'make-instance)
                       metaclass :name name all-keys)))
     (setf (find-class name) class)
     class))
+
+;;; The metaclasses that need no generic functions to make a class.
+
+(defvar the-class-built-in-class nil)
+(defvar the-class-structure-class nil)
+(defvar the-class-funcallable-standard-class nil)
+
+(defun standard-metaclass-p (metaclass)
+  (or (eq metaclass the-class-standard-class)
+      (eq metaclass the-class-structure-class)
+      (el:|memq| metaclass *standard-slot-metaclasses*)))
+
+(defun default-direct-superclass (metaclass)
+  (find-class (cond ((eq metaclass the-class-structure-class) 'structure-object)
+                    ((eq metaclass the-class-funcallable-standard-class)
+                     'mop:funcallable-standard-object)
+                    (t 'standard-object))))
 
 ;;; make-instance-standard-class creates and initializes an instance of
 ;;; standard-class without falling into method lookup.  However, it cannot be
@@ -568,8 +630,7 @@
 (defun make-instance-standard-class 
        (metaclass &key name direct-superclasses direct-slots direct-default-initargs
                   &allow-other-keys)
-;   (declare (ignore metaclass))
-  (let ((class (std-allocate-instance the-class-standard-class)))
+  (let ((class (std-allocate-instance metaclass)))
     (setf (class-name class) name)
     (setf (class-direct-subclasses class) ())
     (setf (class-direct-methods class) ())
@@ -584,7 +645,7 @@
   (setf (slot-value class 'direct-default-initargs) direct-default-initargs)
   (let ((supers
           (or direct-superclasses
-              (list (find-class 'standard-object)))))
+              (list (default-direct-superclass (class-of class))))))
     (setf (class-direct-superclasses class) supers)
     (dolist (superclass supers)
       (push class (class-direct-subclasses superclass))))
@@ -601,7 +662,7 @@
       (dolist (writer (slot-definition-writers direct-slot))
         (add-writer-method 
           class writer (slot-definition-name direct-slot)))))
-  (funcall (if (eq (class-of class) the-class-standard-class)
+  (funcall (if (standard-metaclass-p (class-of class))
               #'std-finalize-inheritance
               #'finalize-inheritance)
            class)
@@ -681,15 +742,21 @@
 
 (defun std-finalize-inheritance (class) 
   (setf (class-precedence-list class)
-        (funcall (if (eq (class-of class) the-class-standard-class)
+        (funcall (if (standard-metaclass-p (class-of class))
                      #'std-compute-class-precedence-list
                      #'compute-class-precedence-list)
                  class))
   (setf (class-slots class)
-        (funcall (if (eq (class-of class) the-class-standard-class)
+        (funcall (if (standard-metaclass-p (class-of class))
                      #'std-compute-slots
                      #'compute-slots)
                  class))
+  (let ((initargs ()))
+    (dolist (superclass (class-precedence-list class))
+      (dolist (initarg (class-direct-default-initargs superclass))
+        (unless (assoc (car initarg) initargs)
+          (push initarg initargs))))
+    (setf (slot-value class 'default-initargs) (nreverse initargs)))
   ;; Only the class that introduces a shared slot initializes its cell.
   (dolist (direct (class-direct-slots class))
     (let ((cell (getf direct :shared-cell)))
@@ -801,7 +868,7 @@
 		     (mapcar #'slot-definition-name all-slots))))
     (mapcar #'(lambda (name)
                 (funcall
-		 (if (eq (class-of class) the-class-standard-class)
+		 (if (standard-metaclass-p (class-of class))
 		     #'std-compute-effective-slot-definition 
 		     #'compute-effective-slot-definition)
 		 class
@@ -833,7 +900,7 @@
 ;;;
 
 (defparameter the-defclass-standard-generic-function
- '(defclass standard-generic-function ()
+ '(defclass standard-generic-function (generic-function)
       ((name :initarg :name)      ; :accessor generic-function-name
        (lambda-list               ; :accessor generic-function-lambda-list
           :initarg :lambda-list)          
@@ -842,10 +909,11 @@
        (method-class              ; :accessor generic-function-method-class
           :initarg :method-class)
        (method-combination :initarg :method-combination :initform '(standard))
-       (discriminating-function)  ; :accessor generic-function-
-                                  ;    -discriminating-function
-       (classes-to-emf-table      ; :accessor classes-to-emf-table
-          :initform (make-hash-table :test #'equal)))))
+       (dispatch-state)
+       (declarations :initarg :declarations :initform nil)
+       (initial-methods :initform ())     ; those of the defgeneric form
+       (documentation :initarg :documentation :initform nil))
+    (:metaclass mop:funcallable-standard-class)))
 
 (defvar the-class-standard-gf) ;standard-generic-function's class metaobject
 
@@ -864,10 +932,9 @@
 (defun (setf generic-function-methods) (new-value gf)
   (setf (slot-value gf 'methods) new-value))
 
+;; emacs-cl: a generic function is called directly.
 (defun generic-function-discriminating-function (gf)
-  (slot-value gf 'discriminating-function))
-(defun (setf generic-function-discriminating-function) (new-value gf)
-  (setf (slot-value gf 'discriminating-function) new-value))
+  gf)
 
 (defun generic-function-method-class (gf)
   (slot-value gf 'method-class))
@@ -877,19 +944,21 @@
 (defun generic-function-method-combination (gf)
   (slot-value gf 'method-combination))
 
-;;; Internal accessor for effective method function table
+(defvar the-class-generic-function nil)
 
-(defun classes-to-emf-table (gf)
-  (slot-value gf 'classes-to-emf-table))
-(defun (setf classes-to-emf-table) (new-value gf)
-  (setf (slot-value gf 'classes-to-emf-table) new-value))
+(defun generic-function-p (x)
+  (and (functionp x)
+       (let ((instance (funcallable-instance-of x)))
+         (and (instance-p instance)
+              (subclassp (std-instance-class instance)
+                         the-class-generic-function)))))
 
 ;;;
 ;;; Method metaobjects and standard-method
 ;;;
 
 (defparameter the-defclass-standard-method
- '(defclass standard-method ()
+ '(defclass standard-method (method)
    ((lambda-list :initarg :lambda-list)     ; :accessor method-lambda-list
     (qualifiers :initarg :qualifiers)       ; :accessor method-qualifiers
     (specializers :initarg :specializers)   ; :accessor method-specializers
@@ -904,10 +973,7 @@
 (defun (setf method-lambda-list) (new-value method)
   (setf (slot-value method 'lambda-list) new-value))
 
-(defun method-qualifiers (method) (slot-value method 'qualifiers))
-(defun (setf method-qualifiers) (new-value method)
-  (setf (slot-value method 'qualifiers) new-value))
-
+(defun std-method-qualifiers (method) (slot-value method 'qualifiers))
 (defun method-specializers (method) (slot-value method 'specializers))
 (defun (setf method-specializers) (new-value method)
   (setf (slot-value method 'specializers) new-value))
@@ -940,16 +1006,51 @@
         (list name nil)))
 
 (defmacro defgeneric (function-name lambda-list &rest options)
+  (check-defgeneric-options options)
   (multiple-value-bind (opts methods)
       (canonicalize-defgeneric-options options)
-    `(progn (ensure-generic-function
+    `(progn (ensure-defined-generic-function
 	     ',function-name 
 	     :lambda-list ',lambda-list
 	     ,@opts)
 	    ,@(mapcar #'(lambda (method)
-			  `(defmethod ,function-name ,@method))
+			  `(note-initial-method
+                             (defmethod ,function-name ,@method)))
 		      methods)
             (fdefinition ',function-name))))
+
+(defun check-defgeneric-options (options)
+  (let ((keys (mapcar #'car options)))
+    (dolist (key keys)
+      (unless (or (member key '(:method declare))
+                  (and (= (count key keys) 1)
+                       (or (member key '(:argument-precedence-order
+                                         :documentation :method-class
+                                         :method-combination
+                                         :generic-function-class))
+                           ;; That class may have others.
+                           (member :generic-function-class keys))))
+        (error 'program-error)))))
+
+;;; Evaluating a defgeneric form again replaces the methods it defined.
+
+(defun ensure-defined-generic-function
+       (function-name &rest all-keys
+                      &key (method-combination '(standard)) &allow-other-keys)
+  (let ((gf (find-generic-function function-name nil)))
+    (when (and (null gf) (fboundp function-name))
+      (error 'program-error))
+    (when gf
+      (dolist (method (slot-value gf 'initial-methods))
+        (when (eq (method-generic-function method) gf)
+          (remove-method gf method)))
+      (setf (slot-value gf 'initial-methods) ()))
+    (apply #'ensure-generic-function function-name
+           :method-combination method-combination all-keys)))
+
+(defun note-initial-method (method)
+  (push method (slot-value (method-generic-function method) 'initial-methods))
+  method)
 
 (defun canonicalize-defgeneric-options (options)
   (let ((canon-opts (mapappend #'canonicalize-defgeneric-option options))
@@ -979,8 +1080,8 @@
      (list :argument-precedence-order `',(cdr option)))
     (:method-combination
      (list :method-combination `',(cdr option)))
-    ;; emacs-cl: declarations are accepted and ignored.
-    (declare nil)
+    (declare
+     (list :declarations `',(cdr option)))
     (t (list `',(car option) `',(cadr option)))))
 
 (defmacro define-method-combination (name &rest options)
@@ -997,94 +1098,143 @@
                  '(,operator ,identity-with-one-argument))
            ',name))))
 
-;;; find-generic-function looks up a generic function by name.  It's an
-;;; artifact of the fact that our generic function metaobjects can't legally
-;;; be stored a symbol's function value. 
+;;; find-generic-function looks up a generic function by name.
 
-(let ((generic-function-table (make-hash-table :test #'equal)))
-
-  (defun find-generic-function (symbol &optional (errorp t))
-    (let ((gf (gethash symbol generic-function-table nil)))
-       (if (and (null gf) errorp)
-           (error "No generic function named ~S." symbol)
-           gf)))
-
-  (defun (setf find-generic-function) (new-value symbol)
-    (setf (gethash symbol generic-function-table) new-value))
-
-  (defun forget-all-generic-functions ()
-    (clrhash generic-function-table)
-    (values))
- ) ;end let generic-function-table
+(defun find-generic-function (name &optional (errorp t))
+  (let ((function (and (fboundp name)
+                       (not (and (symbolp name)
+                                 (or (macro-function name)
+                                     (special-operator-p name))))
+                       (fdefinition name))))
+    (cond ((generic-function-p function) function)
+          (errorp (error "No generic function named ~S." name))
+          (t nil))))
 
 ;;; ensure-generic-function
 
 (defun ensure-generic-function
        (function-name
         &rest all-keys
-        &key (generic-function-class the-class-standard-gf)
-             (method-class the-class-standard-method)
+        &key generic-function-class method-class method-combination
              (argument-precedence-order nil order-supplied-p)
+             (lambda-list nil lambda-list-supplied-p)
+             (documentation nil documentation-supplied-p)
         &allow-other-keys)
-  (let ((gf (find-generic-function function-name nil)))
+  (let ((gf (find-generic-function function-name nil))
+        (keys (remove-keywords '(:generic-function-class :method-class)
+                               all-keys)))
+    (when (and generic-function-class (symbolp generic-function-class))
+      (setq generic-function-class (find-class generic-function-class)))
+    (when (and method-class (symbolp method-class))
+      (setq method-class (find-class method-class)))
     (when order-supplied-p
-      (let* ((lambda-list (getf all-keys :lambda-list
-                                (and gf (generic-function-lambda-list gf))))
-             (required (getf (analyze-lambda-list lambda-list) :required-names)))
-        (unless (and (= (length argument-precedence-order) (length required))
-                     (every (lambda (name) (= (count name argument-precedence-order) 1))
-                            required))
-          (error 'program-error))))
+      (check-argument-precedence-order
+        argument-precedence-order
+        (if (or lambda-list-supplied-p (null gf))
+            lambda-list
+            (generic-function-lambda-list gf))))
     (cond
-      ((and gf (fboundp function-name)
-            (eq (fdefinition function-name)
-                (generic-function-discriminating-function gf)))
-       (let ((combination (getf all-keys :method-combination))
-             (changed nil))
-         (when (and combination
-                    (not (equal combination (generic-function-method-combination gf))))
-           (setf (slot-value gf 'method-combination) combination)
-           (setq changed t))
-         (when order-supplied-p
-           (setf (slot-value gf 'argument-precedence-order) argument-precedence-order
-                 (generic-function-lambda-list gf)
-                 (getf all-keys :lambda-list (generic-function-lambda-list gf)))
-           (setq changed t))
-         (when changed (finalize-generic-function gf)))
+      (gf
+       (when (and generic-function-class
+                  (not (eq generic-function-class (class-of gf))))
+         (change-class gf generic-function-class))
+       (when lambda-list-supplied-p
+         (dolist (method (generic-function-methods gf))
+           (check-congruence lambda-list (method-lambda-list method)
+                             function-name))
+         (setf (generic-function-lambda-list gf) lambda-list
+               (slot-value gf 'argument-precedence-order) nil))
+       (when order-supplied-p
+         (setf (slot-value gf 'argument-precedence-order)
+               argument-precedence-order))
+       (when method-combination
+         (setf (slot-value gf 'method-combination) method-combination))
+       (when method-class
+         (setf (generic-function-method-class gf) method-class))
+       (when documentation-supplied-p
+         (setf (slot-value gf 'documentation) documentation))
+       (finalize-generic-function gf)
        gf)
-      ((or (fboundp function-name)
-           (and (symbolp function-name) (macro-function function-name)))
+      ((fboundp function-name)
        (error "~S already names a nongeneric function, macro, or special operator."
               function-name))
       (t
+       (unless generic-function-class
+         (setq generic-function-class the-class-standard-gf))
        (let ((gf (apply (if (eq generic-function-class the-class-standard-gf)
                             #'make-instance-standard-generic-function
                             #'make-instance)
                         generic-function-class
                         :name function-name
-                        :method-class method-class
-                        all-keys)))
-         (setf (find-generic-function function-name) gf)
+                        :method-class (or method-class the-class-standard-method)
+                        keys)))
+         (setf (fdefinition function-name) gf)
          gf)))))
+
+(defun remove-keywords (keywords plist)
+  (cond ((null plist) ())
+        ((member (car plist) keywords) (remove-keywords keywords (cddr plist)))
+        (t (list* (car plist) (cadr plist)
+                  (remove-keywords keywords (cddr plist))))))
+
+(defun check-argument-precedence-order (order lambda-list)
+  (let ((required (getf (analyze-lambda-list lambda-list) :required-names)))
+    (unless (and (= (length order) (length required))
+                 (every (lambda (name) (= (count name order) 1)) required))
+      (error 'program-error))))
+
+;;; The generic function made for a method without one accepts keyword
+;;; arguments if the method does, but leaves it to each method which ones.
+
+(defun ensure-generic-function-for-method (function-name lambda-list)
+  (or (find-generic-function function-name nil)
+      (let* ((plist (analyze-lambda-list lambda-list))
+             (optionals (getf plist :optional-args))
+             (rest-var (getf plist :rest-var)))
+        (ensure-generic-function
+          function-name :lambda-list
+          `(,@(getf plist :required-names)
+            ,@(when optionals
+                `(&optional ,@(mapcar (lambda (arg)
+                                        (if (consp arg) (car arg) arg))
+                                      optionals)))
+            ,@(when rest-var `(&rest ,rest-var))
+            ,@(when (member '&key lambda-list) '(&key)))))))
+
+;;; Congruence of lambda lists
+
+(defun check-congruence (gf-lambda-list method-lambda-list name)
+  (let ((gf (analyze-lambda-list gf-lambda-list))
+        (method (analyze-lambda-list method-lambda-list)))
+    (flet ((same-length-p (key)
+             (= (length (getf gf key)) (length (getf method key))))
+           (accepts-more-p (plist)
+             (or (getf plist :rest-var) (getf plist :key-p))))
+      (unless (and (same-length-p :required-args)
+                   (same-length-p :optional-args)
+                   (eq (null (accepts-more-p gf)) (null (accepts-more-p method)))
+                   (or (getf method :allow-other-keys)
+                       (not (getf method :key-p))
+                       (every (lambda (key) (member key (getf method :keywords)))
+                              (getf gf :keywords))))
+        (error "The lambda list ~S of a method isn't congruent with ~S, ~
+                that of the generic function ~S."
+               method-lambda-list gf-lambda-list name)))))
 
 ;;; finalize-generic-function
 
 ;;; N.B. Same basic idea as finalize-inheritance.  Takes care of recomputing
-;;; and storing the discriminating function, and clearing the effective method
-;;; function table.
+;;; the discriminating function, and forgetting the effective method functions.
 
 (defun finalize-generic-function (gf)
-  (clrhash (classes-to-emf-table gf))
-  (setf (generic-function-discriminating-function gf)
-        (funcall (if (eq (class-of gf) the-class-standard-gf)
-                     #'std-compute-discriminating-function
-                     #'compute-discriminating-function)
-                 gf))
-  (setf (fdefinition (generic-function-name gf))
-        (generic-function-discriminating-function gf))
-  (setf (gethash (generic-function-discriminating-function gf)
-                 *funcallable-instances*)
-        gf)
+  (let ((state (slot-value gf 'dispatch-state)))
+    (setf (dispatch-kinds state) (dispatch-argument-kinds gf)
+          (dispatch-minimum state) (length (gf-required-arglist gf))
+          (dispatch-maximum state) (gf-maximum-arguments gf)
+          (dispatch-cache state) nil))
+  (unless (eq (class-of gf) the-class-standard-gf)
+    (mop:set-funcallable-instance-function
+     gf (compute-discriminating-function gf)))
   (values))
 
 ;;; make-instance-standard-generic-function creates and initializes an
@@ -1093,18 +1243,20 @@
 
 (defun make-instance-standard-generic-function
        (generic-function-class &key name lambda-list method-class documentation
-                                    argument-precedence-order
-                                    (method-combination '(standard)))
-  ;; Closette does not store documentation on generic function metaobjects.
-  (declare (ignore generic-function-class documentation))
-  (let ((gf (std-allocate-instance the-class-standard-gf)))
+                                    argument-precedence-order declarations
+                                    (method-combination '(standard))
+                                    &allow-other-keys)
+  (declare (ignore generic-function-class))
+  (let ((gf (allocate-generic-function the-class-standard-gf)))
+    (setf (slot-value gf 'documentation) documentation)
+    (setf (slot-value gf 'declarations) declarations)
+    (setf (slot-value gf 'initial-methods) ())
     (setf (generic-function-name gf) name)
     (setf (generic-function-lambda-list gf) lambda-list)
     (setf (slot-value gf 'argument-precedence-order) argument-precedence-order)
     (setf (generic-function-methods gf) ()) 
     (setf (generic-function-method-class gf) method-class)
     (setf (slot-value gf 'method-combination) method-combination)
-    (setf (classes-to-emf-table gf) (make-hash-table :test #'equal))
     (finalize-generic-function gf)
     gf))
 
@@ -1114,8 +1266,8 @@
   (multiple-value-bind (function-name qualifiers
                         lambda-list specializers body)
         (parse-defmethod args)
-    `(ensure-method (ensure-generic-function ',function-name
-                                             :lambda-list ',lambda-list)
+    `(ensure-method (ensure-generic-function-for-method ',function-name
+                                                        ',lambda-list)
        :lambda-list ',lambda-list
        :qualifiers ',qualifiers
        :specializers ,(canonicalize-specializers specializers) 
@@ -1180,13 +1332,14 @@
          (requireds (getf plist ':required-names))
          (rv (getf plist ':rest-var))
          (ks (getf plist ':key-args))
+         (key-p (getf plist ':key-p))
          (aok (getf plist ':allow-other-keys))
          (opts (getf plist ':optional-args))
          (auxs (getf plist ':auxiliary-args)))
     `(,@requireds 
       ,@(if opts `(&optional ,@opts) ())
       ,@(if rv `(&rest ,rv) ())
-      ,@(if (or ks aok) `(&key ,@ks) ())
+      ,@(if key-p `(&key ,@ks) ())
       ,@(if aok '(&allow-other-keys) ())
       ,@(if auxs `(&aux ,@auxs) ()))))
 
@@ -1212,6 +1365,7 @@
           (rest-var nil)
           (optionals ())
           (auxs ())
+          (key-p nil)
           (allow-other-keys nil)
           (state :parsing-required))
       (dolist (arg lambda-list)
@@ -1222,7 +1376,8 @@
             (&rest
               (setq state :parsing-rest))
             (&key
-              (setq state :parsing-key))
+              (setq key-p t
+                    state :parsing-key))
             (&allow-other-keys
               (setq allow-other-keys 't))
             (&aux
@@ -1245,6 +1400,7 @@
              :required-args required-args
              :specializers specializers
              :rest-var rest-var
+             :key-p key-p
              :keywords keys
              :key-args key-args
              :auxiliary-args auxs
@@ -1262,7 +1418,10 @@
                   #'make-instance)
               (generic-function-method-class gf)
               all-keys)))
-    (add-method gf new-method)
+    (if (and (eq (class-of gf) the-class-standard-gf)
+             (eq (class-of new-method) the-class-standard-method))
+        (std-add-method gf new-method)
+        (add-method gf new-method))
     new-method))
 
 ;;; make-instance-standard-method creates and initializes an instance of
@@ -1275,7 +1434,7 @@
 ;   (declare (ignore method-class))
   (let ((method (std-allocate-instance the-class-standard-method)))
     (setf (method-lambda-list method) lambda-list)
-    (setf (method-qualifiers method) qualifiers)
+    (setf (slot-value method 'qualifiers) qualifiers)
     (setf (method-specializers method) specializers)
     (setf (method-body method) body)
     (setf (method-environment method) environment)
@@ -1290,37 +1449,50 @@
 ;;; with the same qualifiers and specializers.  It's a pain to develop
 ;;; programs without this feature of full CLOS.
 
-(defun add-method (gf method)
+(defun std-add-method (gf method)
+  (let ((old-gf (method-generic-function method)))
+    (when (and old-gf (not (eq old-gf gf)))
+      (error "~S is already a method of ~S." method old-gf)))
+  (check-congruence (generic-function-lambda-list gf) (method-lambda-list method)
+                    (generic-function-name gf))
   (let ((old-method
-           (find-method gf (method-qualifiers method)
-                           (method-specializers method) nil)))
-    (when old-method (remove-method gf old-method)))
+           (std-find-method gf (std-method-qualifiers method)
+                               (method-specializers method) nil)))
+    (when old-method (std-remove-method gf old-method)))
   (setf (method-generic-function method) gf)
   (push method (generic-function-methods gf))
   (dolist (specializer (method-specializers method))
-    (unless (eql-specializer-p specializer)
-      (pushnew method (class-direct-methods specializer))))
+    (pushnew method (specializer-direct-methods specializer)))
   (finalize-generic-function gf)
-  method)
+  gf)
 
-(defun remove-method (gf method)
-  (setf (generic-function-methods gf)
-        (remove method (generic-function-methods gf)))
-  (setf (method-generic-function method) nil)
-  (dolist (class (method-specializers method))
-    (unless (eql-specializer-p class)
-      (setf (class-direct-methods class)
-            (remove method (class-direct-methods class)))))
-  (finalize-generic-function gf)
-  method)
+(defun std-remove-method (gf method)
+  (when (eq (method-generic-function method) gf)
+    (setf (generic-function-methods gf)
+          (remove method (generic-function-methods gf)))
+    (setf (method-generic-function method) nil)
+    (dolist (specializer (method-specializers method))
+      (setf (specializer-direct-methods specializer)
+            (remove method (specializer-direct-methods specializer))))
+    (finalize-generic-function gf))
+  gf)
 
-(defun find-method (gf qualifiers specializers
-                    &optional (errorp t))
+(defun std-find-method (gf qualifiers specializers
+                        &optional (errorp t))
+  (setq specializers
+        (mapcar (lambda (specializer)
+                  (if (and (consp specializer) (eq (car specializer) 'eql))
+                      (intern-eql-specializer (cadr specializer))
+                      specializer))
+                specializers))
+  (unless (= (length specializers) (length (gf-required-arglist gf)))
+    (error "~S has ~D required arguments, but there are ~D specializers."
+           gf (length (gf-required-arglist gf)) (length specializers)))
   (let ((method
           (find-if #'(lambda (method)
                        (and (equal qualifiers
-                                   (method-qualifiers method))
-                            (equal specializers
+                                   (std-method-qualifiers method))
+                            (every #'eq specializers
                                    (method-specializers method))))
                    (generic-function-methods gf))))
       (if (and (null method) errorp)
@@ -1331,7 +1503,7 @@
 
 (defun add-reader-method (class fn-name slot-name)
   (ensure-method
-    (ensure-generic-function fn-name :lambda-list '(object))
+    (ensure-generic-function-for-method fn-name '(object))
     :lambda-list '(object)
     :qualifiers ()
     :specializers (list class)
@@ -1343,8 +1515,7 @@
 
 (defun add-writer-method (class fn-name slot-name)
   (ensure-method
-    (ensure-generic-function 
-      fn-name :lambda-list '(new-value object))
+    (ensure-generic-function-for-method fn-name '(new-value object))
     :lambda-list '(new-value object)
     :qualifiers ()
     :specializers (list (find-class 't) class)
@@ -1361,63 +1532,145 @@
 ;;; apply-generic-function
 
 (defun apply-generic-function (gf args)
-  (apply (generic-function-discriminating-function gf) args))
+  (apply gf args))
+
+;;; The dispatch state of a generic function.  The cache is a tree of EQ hash
+;;; tables that map the classes of the arguments to an effective method
+;;; function.  It has a level for each required argument that some method
+;;; specializes, and, if there are EQL specializers for the argument, another
+;;; for the specializer that it matches or NIL.
+
+(defsetf el:|aref| el:|aset|)
+
+(defmacro dispatch-generic-function (state) `(el:|aref| ,state 0))
+(defmacro dispatch-cache (state) `(el:|aref| ,state 1))
+;; For each required argument, NIL if no method specializes it, a hash table
+;; from objects to EQL specializers, or T.  Trailing NILs are left out.
+(defmacro dispatch-kinds (state) `(el:|aref| ,state 2))
+(defmacro dispatch-minimum (state) `(el:|aref| ,state 3))
+(defmacro dispatch-maximum (state) `(el:|aref| ,state 4))
+
+;; emacs-cl: calling the closure calls the function installed with
+;; SET-FUNCALLABLE-INSTANCE-FUNCTION, if any.
+(defun allocate-generic-function (class)
+  (let* ((entry (cons (std-allocate-instance class) nil))
+         (state (el:|make-vector| 5 nil))
+         (gf #'(lambda (&rest args)
+                 (if (cdr entry)
+                     (apply (cdr entry) args)
+                     (dispatch state args)))))
+    (el:|puthash| gf entry el:|clos-funcallable-objects|)
+    (setf (dispatch-generic-function state) gf
+          (std-slot-value gf 'dispatch-state) state)
+    gf))
+
+(defun dispatch-argument-kinds (gf)
+  (let ((kinds (make-list (length (gf-required-arglist gf))))
+        (the-class-t (find-class 't)))
+    (dolist (method (generic-function-methods gf))
+      (mapl (lambda (rest specializers)
+              (let ((specializer (car specializers)))
+                (cond ((eql-specializer-p specializer)
+                       (unless (hash-table-p (car rest))
+                         (setf (car rest) (make-hash-table :test #'eql)))
+                       (setf (gethash (eql-specializer-object specializer)
+                                      (car rest))
+                             specializer))
+                      ((not (or (car rest) (eq specializer the-class-t)))
+                       (setf (car rest) t)))))
+            kinds (method-specializers method)))
+    (let ((last (position nil kinds :test-not #'eq :from-end t)))
+      (subseq kinds 0 (if last (1+ last) 0)))))
+
+(defun dispatch (state args)
+  (let ((count (el:|length| args))
+        (maximum (dispatch-maximum state)))
+    (when (or (el:|<| count (dispatch-minimum state))
+              (and maximum (el:|>| count maximum)))
+      (error 'program-error))
+    (let ((node (dispatch-cache state))
+          (kinds (dispatch-kinds state))
+          (rest args))
+      (do ()
+          ((or (null kinds) (null node)))
+        (let ((kind (car kinds)))
+          (when kind
+            (setq node (el:|gethash| (class-of (car rest)) node))
+            (when (and node (not (eq kind t)))
+              (setq node (el:|gethash| (values (gethash (car rest) kind))
+                                       node)))))
+        (setq kinds (cdr kinds)
+              rest (cdr rest)))
+      (funcall (or node (dispatch-miss state args)) args))))
+
+(defun dispatch-miss (state args)
+  (let* ((gf (dispatch-generic-function state))
+         (path (mapcan (lambda (kind arg)
+                         (cond ((null kind) '())
+                               ((eq kind t) (list (class-of arg)))
+                               (t (list (class-of arg)
+                                        (values (gethash arg kind))))))
+                       (dispatch-kinds state) args))
+         (emfun (effective-method-function
+                 gf (if (eq (class-of gf) the-class-standard-gf)
+                        (std-compute-applicable-methods gf args)
+                        (compute-applicable-methods gf args)))))
+    (flet ((new-table ()
+             (el:|make-hash-table| 'el:|:test| 'el:|eq|)))
+      (if (null path)
+          (setf (dispatch-cache state) emfun)
+          (let ((node (or (dispatch-cache state)
+                          (setf (dispatch-cache state) (new-table)))))
+            (do ()
+                ((null (cdr path)))
+              (setq node (or (el:|gethash| (car path) node)
+                             (el:|puthash| (car path) (new-table) node))
+                    path (cdr path)))
+            (el:|puthash| (car path) emfun node))))
+    emfun))
 
 ;;; compute-discriminating-function
 
-(defun eql-dispatch-tables (gf number-required)
-  (let ((tables (make-list number-required))
-        (has-eql-specializer nil))
-    (dolist (method (generic-function-methods gf))
-      (mapl (lambda (positions specializers)
-              (let ((specializer (first specializers)))
-                (when (eql-specializer-p specializer)
-                  (unless (first positions)
-                    (setf (first positions) (make-hash-table :test #'eql)))
-                  (setf (gethash (eql-specializer-object specializer) (first positions))
-                        specializer
-                        has-eql-specializer t))))
-            tables (method-specializers method)))
-    (when has-eql-specializer tables)))
-
-(defun eql-dispatch-key (arguments tables)
-  ;; Retain the class as well as the EQL match. CHANGE-CLASS can preserve
-  ;; the object's identity while changing which class methods apply.
-  (mapcar (lambda (argument table)
-            (let ((class (class-of argument))
-                  (specializer (when table (gethash argument table))))
-              (if specializer (cons class specializer) class)))
-          arguments tables))
-
 (defun std-compute-discriminating-function (gf)
-  (let ((effective-methods (classes-to-emf-table gf))
-        (number-required (length (gf-required-arglist gf)))
-        (maximum (gf-maximum-arguments gf)))
-    (setf (gethash :dispatch-layout effective-methods)
-          (cons number-required (eql-dispatch-tables gf number-required)))
+  (let ((state (slot-value gf 'dispatch-state)))
     #'(lambda (&rest args)
-        (when (and maximum (nthcdr maximum args))
-          (error 'program-error))
-        (let* ((layout (gethash :dispatch-layout effective-methods))
-               (eql-tables (cdr layout))
-               (required (required-portion gf args (car layout)))
-               (key (if eql-tables
-                        (eql-dispatch-key required eql-tables)
-                        (mapcar #'class-of required)))
-               (emfun (gethash key effective-methods)))
-          (unless emfun
-            (let ((methods (if eql-tables
-                               (compute-applicable-methods gf args)
-                               (compute-applicable-methods-using-classes gf key))))
-              (setf emfun (effective-method-function gf methods)
-                    (gethash key effective-methods) emfun)))
-          (funcall emfun args)))))
+        (dispatch state args))))
 
 (defun effective-method-function (gf methods)
-  (funcall (if (eq (class-of gf) the-class-standard-gf)
-               #'std-compute-effective-method-function
-               #'compute-effective-method-function)
-           gf methods))
+  (if (null methods)
+      #'(lambda (args) (apply #'no-applicable-method gf args))
+      (check-keywords-first
+        gf methods
+        (funcall (if (eq (class-of gf) the-class-standard-gf)
+                     #'std-compute-effective-method-function
+                     #'compute-effective-method-function)
+                 gf methods))))
+
+;;; The generic function checks the names of keyword arguments, because each
+;;; method must accept those that another applicable method accepts.
+
+(defun check-keywords-first (gf methods emfun)
+  (let ((plist (analyze-lambda-list (generic-function-lambda-list gf))))
+    (if (getf plist :key-p)
+        (let ((positional (+ (length (getf plist :required-args))
+                             (length (getf plist :optional-args))))
+              (keywords (accepted-keywords
+                          (cons (generic-function-lambda-list gf)
+                                (mapcar #'method-lambda-list methods)))))
+          #'(lambda (args)
+              (el:|check-generic-function-keywords| (el:|nthcdr| positional args)
+                                            keywords)
+              (funcall emfun args)))
+        emfun)))
+
+(defun accepted-keywords (lambda-lists)
+  "A list of keywords, or T if any are accepted."
+  (let ((keywords ()))
+    (dolist (lambda-list lambda-lists keywords)
+      (let ((plist (analyze-lambda-list lambda-list)))
+        (when (getf plist :allow-other-keys)
+          (return t))
+        (setq keywords (union keywords (getf plist :keywords)))))))
 
 ;;; compute-applicable-methods-using-classes
 
@@ -1429,8 +1682,7 @@
                          #'method-more-specific-p)
                      gf m1 m2 required-classes))))
 
-(defun compute-applicable-methods (gf arguments)
-  (setq gf (funcallable-instance-of gf))
+(defun std-compute-applicable-methods (gf arguments)
   (let* ((required (required-portion gf arguments))
          (classes (mapcar #'class-of required)))
     (sort-applicable-methods
@@ -1482,13 +1734,13 @@
            args))
 
 (defun primary-method-p (method)
-  (null (method-qualifiers method)))
+  (null (std-method-qualifiers method)))
 (defun before-method-p (method)
-  (equal '(:before) (method-qualifiers method)))
+  (equal '(:before) (std-method-qualifiers method)))
 (defun after-method-p (method)
-  (equal '(:after) (method-qualifiers method)))
+  (equal '(:after) (std-method-qualifiers method)))
 (defun around-method-p (method)
-  (equal '(:around) (method-qualifiers method)))
+  (equal '(:around) (std-method-qualifiers method)))
 
 (defun short-combination-function (combination primaries)
   (destructuring-bind (name &optional order) combination
@@ -1498,7 +1750,8 @@
         (setq primaries (reverse primaries)))
       (let* ((args (gensym))
              (calls (mapcar (lambda (method)
-                              `(funcall (method-function ',method) ,args nil))
+                              `(funcall (method-function ',method) ,args
+                                        ',method))
                             primaries))
              (body (if (and identity-p (null (rest calls)))
                        (first calls)
@@ -1506,8 +1759,6 @@
         (compile-in-lexical-environment nil `(lambda (,args) ,body))))))
 
 (defun std-compute-effective-method-function (gf methods)
-  (when (null methods)
-    (error "No applicable methods for the generic function ~S." gf))
   (let* ((combination (generic-function-method-combination gf))
          (long (gethash (first combination) *long-method-combinations*))
          (short-p (not (eq (first combination) 'standard)))
@@ -1529,9 +1780,9 @@
              generic function ~S." gf))
     (when short-p
       (dolist (method primaries)
-        (unless (equal (method-qualifiers method) (list (first combination)))
+        (unless (equal (std-method-qualifiers method) (list (first combination)))
           (error "Invalid qualifiers ~S for method combination ~S."
-                 (method-qualifiers method) (first combination)))))
+                 (std-method-qualifiers method) (first combination)))))
     (if around
         (let ((next-emfun
                 (funcall
@@ -1564,11 +1815,12 @@
       (combination-body (second method) args)
       (let ((next-args (gensym "NEXT-ARGS")))
         `(funcall (method-function ',method) ,args
-                  ,(when next-methods
-                     `(lambda (,next-args)
-                        ,(emit-combination-method (first next-methods)
-                                                  (rest next-methods)
-                                                  next-args)))))))
+                  ,(if next-methods
+                       `(lambda (,next-args)
+                          ,(emit-combination-method (first next-methods)
+                                                    (rest next-methods)
+                                                    next-args))
+                       `',method)))))
 
 (defun combination-body (body args)
   `(macrolet ((call-method (method &optional next-methods)
@@ -1579,21 +1831,23 @@
   (destructuring-bind (bind-options . expand) definition
     (let* ((args (gensym "ARGS"))
            (qualified-methods (mapcar (lambda (method)
-                                       (cons method (method-qualifiers method)))
+                                       (cons method (std-method-qualifiers method)))
                                      methods))
            (body (apply expand qualified-methods (apply bind-options options))))
       (compile-in-lexical-environment
        nil `(lambda (,args)
               ,(combination-body body args))))))
 
-;;; compute an effective method function from a list of primary methods:
+;;; compute an effective method function from a list of primary methods.
+;;; The second argument of a method function is a function that calls the next
+;;; method, or else the method itself.
 
 (defun compute-primary-emfun (methods)
-  (if (null methods)
-      nil
-      (let ((function (method-function (car methods)))
-            (next-emfun (compute-primary-emfun (cdr methods))))
-        #'(lambda (args) (funcall function args next-emfun)))))
+  (let ((function (method-function (car methods)))
+        (next-emfun (if (cdr methods)
+                        (compute-primary-emfun (cdr methods))
+                        (car methods))))
+    #'(lambda (args) (funcall function args next-emfun))))
 
 ;;; apply-method and compute-method-function
 
@@ -1601,7 +1855,7 @@
   (funcall (method-function method)
            args
            (if (null next-methods)
-               nil
+               method
                (compute-effective-method-function
                  (method-generic-function method) next-methods))))
 
@@ -1636,16 +1890,43 @@
     `(function
        (lambda (args next-emfun)
          (flet ((call-next-method (&rest cnm-args)
-                  (if (null next-emfun)
-                      (error "No next method for the~@
-                              generic function ~S."
-                             ',name)
-                      (funcall next-emfun (or cnm-args args))))
+                  (cond ((not (functionp next-emfun))
+                         (call-no-next-method next-emfun (or cnm-args args)))
+                        (cnm-args
+                         (check-next-arguments ',name args cnm-args)
+                         (funcall next-emfun cnm-args))
+                        (t
+                         (funcall next-emfun args))))
                 (next-method-p ()
-                  (not (null next-emfun))))
+                  (functionp next-emfun)))
             (apply #'(lambda ,(kludge-arglist lambda-list)
                        ,@(nreverse prefix) ,form)
                    args))))))
+
+(defun call-no-next-method (method args)
+  (unless method
+    (error "There is no next method."))
+  (apply #'no-next-method (method-generic-function method) method args))
+
+(defun check-next-arguments (name args new-args)
+  "Check that NEW-ARGS have the same applicable methods as ARGS."
+  (let ((gf (find-generic-function name nil)))
+    (when gf
+      (do ((kinds (dispatch-kinds (slot-value gf 'dispatch-state)) (cdr kinds))
+           (old args (cdr old))
+           (new new-args (cdr new)))
+          ((or (null kinds) (null new)))
+        (when (and (car kinds)
+                   (not (eq (car old) (car new)))
+                   (not (and (eq (car kinds) t)
+                             (eq (class-of (car old)) (class-of (car new))))))
+          (let ((methods (compute-applicable-methods gf args))
+                (new-methods (compute-applicable-methods gf new-args)))
+            (unless (and (= (length methods) (length new-methods))
+                         (every #'eq methods new-methods))
+              (error "CALL-NEXT-METHOD can't call ~S with arguments that have ~
+                      other applicable methods." name)))
+          (return))))))
 
 ;;; N.B. The function kludge-arglist is used to pave over the differences
 ;;; between argument keyword compatibility for regular functions versus 
@@ -1686,7 +1967,6 @@
 (progn  ; Extends to end-of-file (to avoid printing intermediate results).
 (format t "Beginning to bootstrap Closette...")
 (forget-all-classes)
-(forget-all-generic-functions)
 ;; How to create the class hierarchy in 10 easy steps:
 ;; 1. Figure out standard-class's slots.
 (setq the-slots-of-standard-class
@@ -1701,13 +1981,14 @@
                       (let ((a (getf (cdr slotd) ':initform)))
                         (if a #'(lambda () (eval a)) nil))
                     :allocation ':instance))
-              (nth 3 the-defclass-standard-class)))
+              (nth 3 the-defclass-class)))
 ;; 2. Create the standard-class metaobject by hand.
 (setq the-class-standard-class
       (allocate-std-instance
          'tba
-         (make-array (length the-slots-of-standard-class)
-                     :initial-element secret-unbound-value)))
+         (allocate-slot-storage (length the-slots-of-standard-class)
+                                secret-unbound-value)
+         (make-slot-layout the-slots-of-standard-class)))
 
 ;; 3. Install standard-class's (circular) class-of link. 
 (setf (std-instance-class the-class-standard-class) 
@@ -1725,24 +2006,23 @@
     (setf (class-direct-methods class) ())
     (setf (class-direct-slots class) ())
     (setf (slot-value class 'direct-default-initargs) nil)
+    (setf (slot-value class 'default-initargs) nil)
     (setf (class-precedence-list class) (list class))
     (setf (class-slots class) ())
     class))
 ;; (It's now okay to define subclasses of t.)
 ;; 6. Create the superclasses of standard-class.
 (defclass standard-object (t) ())
-(defclass class (standard-object) ())
+(defclass mop::metaobject (standard-object) ())
+(defclass mop::specializer (mop::metaobject)
+  ((direct-methods :initform ())))        ; :accessor class-direct-methods
+(eval the-defclass-class)
 ;; 7. Define the full-blown version of standard-class.
-(setq the-class-standard-class (eval the-defclass-standard-class))
+(setq the-class-standard-class (defclass standard-class (class) ()))
 ;; 8. Replace the existing pointers to the skeleton with the real class.
-(setf (std-instance-class (find-class 't)) 
-      the-class-standard-class)
-(setf (std-instance-class (find-class 'standard-object)) 
-      the-class-standard-class)
-(setf (std-instance-class (find-class 'class))
-      the-class-standard-class)
-(setf (std-instance-class the-class-standard-class) 
-      the-class-standard-class)
+(dolist (name '(t standard-object mop::metaobject mop::specializer class
+                standard-class))
+  (setf (std-instance-class (find-class name)) the-class-standard-class))
 ;; (Clear sailing from here on in).
 ;; 9. Define the other built-in classes.
 (defclass symbol (t) ())
@@ -1763,16 +2043,12 @@
 (defclass bit-vector (vector) ())
 (defclass string (vector) ())
 (defclass complex (number) ())
-;; emacs-cl: the rest of the ANSI built-in class hierarchy.
 (defclass real (number) ())
 (defclass rational (real) ())
 (defclass integer (rational) ())
 (defclass ratio (rational) ())
 (defclass float (real) ())
-(dolist (name '(short-float single-float double-float long-float))
-  (setf (find-class name) (find-class 'float)))
 (defclass random-state (t) ())
-(defclass structure-object (t) ())
 (defclass logical-pathname (pathname) ())
 (defclass broadcast-stream (stream) ())
 (defclass concatenated-stream (stream) ())
@@ -1781,7 +2057,30 @@
 (defclass string-stream (stream) ())
 (defclass synonym-stream (stream) ())
 (defclass two-way-stream (stream) ())
+(dolist (name '(short-float single-float double-float long-float))
+  (setf (find-class name) (find-class 'float)))
+(defclass structure-object (t) ())
 ;; 10. Define the other standard metaobject classes.
+(setq the-class-eql-specializer
+      (defclass mop:eql-specializer (mop::specializer) (object)))
+(setq the-class-built-in-class (defclass built-in-class (class) ()))
+(setq the-class-structure-class (defclass structure-class (class) ()))
+(setq the-class-funcallable-standard-class
+      (defclass mop:funcallable-standard-class (standard-class) ()))
+(setq *standard-slot-metaclasses*
+      (list the-class-built-in-class the-class-funcallable-standard-class))
+(dolist (name '(t symbol sequence array number character function hash-table package pathname readtable stream list null cons vector bit-vector string complex real rational integer ratio float random-state logical-pathname broadcast-stream concatenated-stream echo-stream file-stream string-stream synonym-stream two-way-stream))
+  (setf (std-instance-class (find-class name)) the-class-built-in-class))
+(setf (std-instance-class (find-class 'structure-object))
+      the-class-structure-class)
+(defclass mop:funcallable-standard-object (standard-object function) ()
+  (:metaclass mop:funcallable-standard-class))
+(setq the-class-generic-function
+      (defclass generic-function (mop::metaobject mop:funcallable-standard-object)
+        ()
+        (:metaclass mop:funcallable-standard-class)))
+(defclass method (mop::metaobject) ())
+(defclass method-combination (mop::metaobject) ())
 (setq the-class-standard-gf (eval the-defclass-standard-generic-function))
 (setq the-class-standard-method (eval the-defclass-standard-method))
 ;; Voila! The class hierarchy is in place.
@@ -1806,9 +2105,22 @@
 
 ;;; Slot access
 
+(defun standard-instance-p (object)
+  (instance-p (funcallable-instance-of object)))
+
 ;; The standard slot protocol generic functions must exist before client
 ;; code can specialize them, even though the standard-class accessors below
 ;; still perform their own fast-path lookup.
+(defgeneric no-applicable-method (generic-function &rest arguments))
+(defmethod no-applicable-method ((gf t) &rest arguments)
+  (error "No applicable methods for the generic function ~S with the arguments ~S."
+         gf arguments))
+
+(defgeneric no-next-method (generic-function method &rest arguments))
+(defmethod no-next-method ((gf standard-generic-function)
+                           (method standard-method) &rest arguments)
+  (error "No next method after ~S with the arguments ~S." method arguments))
+
 (defgeneric slot-missing (class instance slot-name operation &optional new-value))
 (defmethod slot-missing ((class t) instance slot-name operation
                          &optional new-value)
@@ -1821,12 +2133,29 @@
 (defgeneric slot-value-using-class (class instance slot-name))
 (defmethod slot-value-using-class
            ((class standard-class) instance slot-name)
-  (std-slot-value instance slot-name))
+  (if (standard-instance-p instance)
+      (std-slot-value instance slot-name)
+      (call-next-method)))
+;; emacs-cl: structures, including the built-in conditions, have slots too.
+(defmethod slot-value-using-class ((class class) instance slot-name)
+  (let ((index (el:|structure-slot-index| instance slot-name)))
+    (if index
+        (el:|aref| instance index)
+        (values (slot-missing class instance slot-name 'slot-value)))))
 
 (defgeneric (setf slot-value-using-class) (new-value class instance slot-name))
 (defmethod (setf slot-value-using-class)
            (new-value (class standard-class) instance slot-name)
-  (setf (std-slot-value instance slot-name) new-value))
+  (if (standard-instance-p instance)
+      (setf (std-slot-value instance slot-name) new-value)
+      (call-next-method)))
+(defmethod (setf slot-value-using-class)
+           (new-value (class class) instance slot-name)
+  (let ((index (el:|structure-slot-index| instance slot-name)))
+    (if index
+        (el:|aset| instance index new-value)
+        (slot-missing class instance slot-name 'setf new-value))
+    new-value))
 ;;; N.B. To avoid making a forward reference to a (setf xxx) generic function:
 (defun setf-slot-value-using-class (new-value class object slot-name)
   (setf (slot-value-using-class class object slot-name) new-value))
@@ -1834,37 +2163,56 @@
 (defgeneric slot-exists-p-using-class (class instance slot-name))
 (defmethod slot-exists-p-using-class
            ((class standard-class) instance slot-name)
-  (std-slot-exists-p instance slot-name))
+  (if (standard-instance-p instance)
+      (std-slot-exists-p instance slot-name)
+      (call-next-method)))
+(defmethod slot-exists-p-using-class ((class class) instance slot-name)
+  (not (null (el:|structure-slot-index| instance slot-name))))
 
 (defgeneric slot-boundp-using-class (class instance slot-name))
 (defmethod slot-boundp-using-class
            ((class standard-class) instance slot-name)
-  (std-slot-boundp instance slot-name))
+  (if (standard-instance-p instance)
+      (std-slot-boundp instance slot-name)
+      (call-next-method)))
+(defmethod slot-boundp-using-class ((class class) instance slot-name)
+  (or (not (null (el:|structure-slot-index| instance slot-name)))
+      (not (null (slot-missing class instance slot-name 'slot-boundp)))))
 
 (defgeneric slot-makunbound-using-class (class instance slot-name))
 (defmethod slot-makunbound-using-class
            ((class standard-class) instance slot-name)
-  (std-slot-makunbound instance slot-name))
+  (if (standard-instance-p instance)
+      (std-slot-makunbound instance slot-name)
+      (call-next-method)))
+(defmethod slot-makunbound-using-class ((class class) instance slot-name)
+  (when (el:|structure-slot-index| instance slot-name)
+    (error "The slot ~S of ~S can't be unbound." slot-name instance))
+  (slot-missing class instance slot-name 'slot-makunbound)
+  instance)
 
 ;;; Instance creation and initialization
 
-(defgeneric allocate-instance (class))
-(defmethod allocate-instance ((class standard-class))
+(defgeneric allocate-instance (class &rest initargs &key &allow-other-keys))
+(defmethod allocate-instance ((class standard-class) &rest initargs)
   (std-allocate-instance class))
+(defmethod allocate-instance ((class mop:funcallable-standard-class)
+                              &rest initargs)
+  (if (subclassp class the-class-generic-function)
+      (allocate-generic-function class)
+      (el:|clos-wrap-funcallable-object| (std-allocate-instance class))))
+(defmethod allocate-instance ((class structure-class) &rest initargs)
+  (el:|allocate-structure| (class-name class)))
 
 (defun defaulted-initargs (class initargs)
-  (let ((seen nil)
-        (defaults nil))
-    (dolist (superclass (class-precedence-list class))
-      (dolist (entry (slot-value superclass 'direct-default-initargs))
-        (let ((key (car entry)))
-          (unless (or (member key seen) (get-properties initargs (list key)))
-            (push key seen)
-            (push key defaults)
-            (push (funcall (cdr entry)) defaults)))))
-    (append initargs (nreverse defaults))))
+  (let ((defaults nil))
+    (dolist (entry (class-default-initargs class))
+      (unless (get-properties initargs (list (first entry)))
+        (push (first entry) defaults)
+        (push (funcall (third entry)) defaults)))
+    (if defaults (append initargs (nreverse defaults)) initargs)))
 
-(defgeneric make-instance (class &key))
+(defgeneric make-instance (class &rest initargs &key &allow-other-keys))
 (defmethod make-instance ((class standard-class) &rest initargs)
   (let* ((initargs (defaulted-initargs class initargs))
          (instance (allocate-instance class)))
@@ -1873,16 +2221,19 @@
 (defmethod make-instance ((class symbol) &rest initargs)
   (apply #'make-instance (find-class class) initargs))
 
-(defgeneric initialize-instance (instance &key))
+(defgeneric initialize-instance (instance &rest initargs
+                                 &key &allow-other-keys))
 (defmethod initialize-instance ((instance standard-object) &rest initargs)
   (apply #'shared-initialize instance t initargs))
 
-(defgeneric reinitialize-instance (instance &key))
+(defgeneric reinitialize-instance (instance &rest initargs
+                                   &key &allow-other-keys))
 (defmethod reinitialize-instance
            ((instance standard-object) &rest initargs)
   (apply #'shared-initialize instance () initargs))
 
-(defgeneric shared-initialize (instance slot-names &key))
+(defgeneric shared-initialize (instance slot-names &rest initargs
+                               &key &allow-other-keys))
 (defmethod shared-initialize ((instance standard-object) 
                               slot-names &rest all-keys)
   (dolist (slot (class-slots (class-of instance)))
@@ -1893,8 +2244,7 @@
 ;          (declare (ignore init-key))
          (if foundp
              (setf (slot-value instance slot-name) init-value)
-             (when (and (instance-slot-p slot)
-                        (not (slot-boundp instance slot-name))
+             (when (and (not (slot-boundp instance slot-name))
                         (not (null (slot-definition-initfunction slot)))
                         (or (eq slot-names t)
                             (member slot-name slot-names)))
@@ -1904,23 +2254,29 @@
 
 ;;; change-class
 
-(defgeneric change-class (instance new-class &key))
+(defgeneric change-class (instance new-class &rest initargs
+                          &key &allow-other-keys))
 (defmethod change-class
            ((old-instance standard-object)
             (new-class standard-class)
             &rest initargs)
-  (let ((new-instance (allocate-instance new-class)))
-    (dolist (slot-name (mapcar #'slot-definition-name
-                               (remove-if-not #'instance-slot-p
-                                              (class-slots new-class))))
-      (when (and (slot-exists-p old-instance slot-name)
-                 (slot-boundp old-instance slot-name))
-        (setf (slot-value new-instance slot-name) 
-              (slot-value old-instance slot-name))))
-    (rotatef (std-instance-slots new-instance) 
-             (std-instance-slots old-instance))
-    (rotatef (std-instance-class new-instance) 
-             (std-instance-class old-instance))
+  (let ((instance (funcallable-instance-of old-instance))
+        (new-instance (std-allocate-instance new-class)))
+    (unless (instance-p instance)
+      (error "Can't change the class of ~S." old-instance))
+    (dolist (slot (class-slots new-class))
+      (let ((slot-name (slot-definition-name slot)))
+        (when (and (instance-slot-p slot)
+                   (slot-exists-p instance slot-name)
+                   (slot-boundp instance slot-name))
+          (setf (slot-value new-instance slot-name)
+                (slot-value instance slot-name)))))
+    (rotatef (std-instance-slots new-instance)
+             (std-instance-slots instance))
+    (rotatef (std-instance-class new-instance)
+             (std-instance-class instance))
+    (rotatef (std-instance-layout new-instance)
+             (std-instance-layout instance))
     (apply #'update-instance-for-different-class
            new-instance old-instance initargs)
     old-instance))
@@ -1929,7 +2285,8 @@
            ((instance standard-object) (new-class symbol) &rest initargs)
   (apply #'change-class instance (find-class new-class) initargs))
 
-(defgeneric update-instance-for-different-class (old new &key))
+(defgeneric update-instance-for-different-class (old new &rest initargs
+                                                 &key &allow-other-keys))
 (defmethod update-instance-for-different-class 
            ((old standard-object) (new standard-object) &rest initargs)
   (let ((added-slots 
@@ -1943,7 +2300,17 @@
 ;;;  Methods having to do with class metaobjects.
 ;;;
 
-(defmethod print-object ((class standard-class) stream)
+(fmakunbound 'class-name)
+(defgeneric class-name (class))
+(defmethod class-name ((class class))
+  (std-slot-value class 'name))
+
+(fmakunbound '(setf class-name))
+(defgeneric (setf class-name) (new-value class))
+(defmethod (setf class-name) (new-value (class class))
+  (setf (std-slot-value class 'name) new-value))
+
+(defmethod print-object ((class class) stream)
   (print-unreadable-object (class stream :identity t)
     (format stream "~S ~S"
             (class-name (class-of class))
@@ -1981,11 +2348,29 @@
 ;;; Methods having to do with generic function metaobjects.
 ;;;
 
+(defgeneric add-method (gf method))
+(defmethod add-method ((gf standard-generic-function) (method method))
+  (std-add-method gf method))
+
+(defgeneric remove-method (gf method))
+(defmethod remove-method ((gf standard-generic-function) (method method))
+  (std-remove-method gf method))
+
+(defgeneric find-method (gf qualifiers specializers &optional errorp))
+(defmethod find-method ((gf standard-generic-function) qualifiers specializers
+                        &optional (errorp t))
+  (std-find-method gf qualifiers specializers errorp))
+
+(defmethod print-object ((specializer mop:eql-specializer) stream)
+  (print-unreadable-object (specializer stream :identity t :type t)
+    (prin1 (eql-specializer-object specializer) stream))
+  specializer)
+
 (defmethod print-object ((gf standard-generic-function) stream)
   (print-unreadable-object (gf stream :identity t)
      (format stream "~S ~S"
              (class-name (class-of gf)) 
-             (generic-function-name gf)))
+             (and (slot-boundp gf 'name) (generic-function-name gf))))
   gf)
 
 (defmethod initialize-instance :after ((gf standard-generic-function) &key)
@@ -1995,12 +2380,21 @@
 ;;; Methods having to do with method metaobjects.
 ;;;
 
+(defgeneric method-qualifiers (method))
+(defmethod method-qualifiers ((method standard-method))
+  (std-method-qualifiers method))
+
+(defgeneric function-keywords (method))
+(defmethod function-keywords ((method standard-method))
+  (let ((plist (analyze-lambda-list (method-lambda-list method))))
+    (values (getf plist :keywords) (getf plist :allow-other-keys))))
+
 (defmethod print-object ((method standard-method) stream)
   (print-unreadable-object (method stream :identity t)
      (format stream "~S ~S~{ ~S~} ~S"
                     (class-name (class-of method))
-                    (generic-function-name
-                      (method-generic-function method))
+                    (let ((gf (method-generic-function method)))
+                      (and gf (generic-function-name gf)))
                     (method-qualifiers method)
                     (mapcar (lambda (specializer)
                               (if (eql-specializer-p specializer)
@@ -2015,6 +2409,10 @@
 ;;;
 ;;; Methods having to do with generic function invocation.
 ;;;
+
+(defgeneric compute-applicable-methods (gf arguments))
+(defmethod compute-applicable-methods ((gf standard-generic-function) arguments)
+  (std-compute-applicable-methods gf arguments))
 
 (defgeneric compute-discriminating-function (gf))
 (defmethod compute-discriminating-function ((gf standard-generic-function))

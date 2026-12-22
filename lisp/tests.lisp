@@ -1831,6 +1831,100 @@
         (ordinary-function-for-generic-test))
   (:rejected :ordinary))
 
+(defstruct metaobject-structure a (b 2))
+
+(deftest "classes of metaobjects"
+  (flet ((metaclass (name) (class-name (class-of (find-class name)))))
+    (list (metaclass 'integer) (metaclass 't) (metaclass 'standard-object)
+          (metaclass 'built-in-class) (metaclass 'metaobject-structure)
+          (class-name (class-of #'make-instance))
+          (typep #'make-instance 'generic-function)
+          (subtypep 'standard-method 'method)
+          (eq (find-class 'integer nil) (class-of 1))))
+  (built-in-class built-in-class standard-class standard-class structure-class
+   standard-generic-function #t #t #t))
+
+(deftest "slot access on structures"
+  (let ((s (make-metaobject-structure :a 1))
+        (new (allocate-instance (find-class 'metaobject-structure))))
+    (setf (slot-value s 'a) 3)
+    (list (metaobject-structure-a s) (slot-value s 'b)
+          (slot-exists-p s 'b) (slot-exists-p s 'c)
+          (metaobject-structure-p new)
+          (handler-case (slot-value s 'c) (error () :missing))))
+  (3 2 #t nil #t :missing))
+
+(deftest "a generic function is its own metaobject"
+  (progn
+    (when (fboundp 'metaobject-function) (fmakunbound 'metaobject-function))
+    (let* ((function (eval '(defgeneric metaobject-function (x))))
+           (method (eval '(defmethod metaobject-function ((x (eql 1))) :one))))
+      (list (eq function #'metaobject-function)
+            (eq function (ensure-generic-function 'metaobject-function))
+            (eq method (find-method function '() '((eql 1))))
+            (funcall function 1)
+            (eq function (remove-method function method))
+            (handler-case (funcall function 1) (error () :none))
+            (eq function (add-method function method))
+            (funcall function 1))))
+  (#t #t #t :one #t :none #t :one))
+
+(deftest "defgeneric replaces its own methods"
+  (progn
+    (eval '(defgeneric initial-method-function (x) (:method ((x symbol)) :old)))
+    (eval '(defmethod initial-method-function ((x integer)) :kept))
+    (eval '(defgeneric initial-method-function (x) (:method ((x t)) :new)))
+    (list (eval '(initial-method-function 'a)) (eval '(initial-method-function 1))))
+  (:new :kept))
+
+(deftest "lambda lists of methods are congruent"
+  (flet ((congruent-p (gf method)
+           (eval `(defgeneric congruence-function ,gf))
+           (prog1 (handler-case (progn (eval `(defmethod congruence-function ,method))
+                                       t)
+                    (error () nil))
+             (fmakunbound 'congruence-function))))
+    (list (congruent-p '(x) '(x)) (congruent-p '(x) '(x y))
+          (congruent-p '(x &optional y) '(x &optional (y 1)))
+          (congruent-p '(x &optional y) '(x))
+          (congruent-p '(x &rest y) '(x &key z)) (congruent-p '(x &rest y) '(x))
+          (congruent-p '(x &key y) '(x &key y z)) (congruent-p '(x &key y) '(x &key))
+          (congruent-p '(x &key y) '(x &rest r))
+          (congruent-p '(x &key y) '(x &key &allow-other-keys))))
+  (#t nil #t nil #t nil #t nil #t #t))
+
+(defgeneric keyword-check-function (x &key))
+(defmethod keyword-check-function ((x number) &key a) (list x a))
+(defmethod keyword-check-function ((x integer) &key b) (list b (call-next-method)))
+
+(deftest "generic functions check keyword arguments"
+  (flet ((try (&rest args)
+           (handler-case (apply #'keyword-check-function args)
+             (program-error () :error))))
+    (list (try 1 :a 2 :b 3) (try 1.5 :a 2) (try 1.5 :b 3) (try 1 :a) (try)
+          (try 1.5 :b 3 :allow-other-keys t) (try 1.5 "b" 3)))
+  ((3 (1 2)) (1.5 2) :error :error :error (1.5 nil) :error))
+
+(defgeneric last-method-function (x))
+(defmethod last-method-function ((x integer)) (list (next-method-p) (call-next-method)))
+(defmethod no-next-method ((gf (eql #'last-method-function)) method &rest args)
+  (list :no-next (eq method (first (compute-applicable-methods gf args))) args))
+(defmethod no-applicable-method ((gf (eql #'last-method-function)) &rest args)
+  (list :none args))
+
+(deftest "missing methods"
+  (list (last-method-function 1) (last-method-function 'a))
+  ((nil (:no-next #t (1))) (:none (a))))
+
+(defgeneric changed-arguments-function (x))
+(defmethod changed-arguments-function ((x number)) x)
+(defmethod changed-arguments-function ((x integer)) (call-next-method (/ x 2)))
+
+(deftest "call-next-method with changed arguments"
+  (list (changed-arguments-function 4)
+        (handler-case (changed-arguments-function 3) (error () :error)))
+  (2 :error))
+
 (defgeneric many-values-method (x))
 (defmethod many-values-method ((x integer)) (values x 2 3))
 (defmethod many-values-method ((x symbol)) (values))

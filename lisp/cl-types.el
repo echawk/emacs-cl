@@ -107,18 +107,61 @@
 (defun clos-call (name &rest args)
   (APPLY (clos-function name) args))
 
-;;; A class designator is a closette class metaobject: a std-instance
-;;; that round-trips through FIND-CLASS under its own CLASS-NAME.
+;;; The representation of CLOS instances, which closette defines with
+;;; DEFSTRUCT: a vector of the tag, the class, a vector of slots, and a
+;;; layout, whose cdr maps slot names to indices in the vector of slots.
+(defvar *std-instance-tag* nil
+  "The tag closette's DEFSTRUCT puts in slot 0 of every CLOS instance.")
+
+(defvar *precedence-list-name* nil
+  "The name of the slot with the precedence list of a class.")
+
+(defvar clos-classes (make-hash-table :test 'eq)
+  "The classes by name.")
+
+(defsubst clos-raw-instance-p (object)
+  (and (vectorp object) (> (length object) 0) *std-instance-tag*
+       (eq (aref object 0) *std-instance-tag*)))
+
+(defsubst clos-find-class (name)
+  "The closette class named NAME, or nil."
+  (gethash name clos-classes))
+
+(defun clos-subclassp (class1 class2)
+  (memq class2 (aref (aref class1 2)
+		     (gethash *precedence-list-name* (cdr (aref class1 3))))))
+
 (defun classp (x)
-  (and (clos-function "STD-INSTANCE-P")
-       (clos-call "STD-INSTANCE-P" x)
-       (ignore-errors
-	 (eq (clos-call "FIND-CLASS" (clos-call "CLASS-NAME" x) nil) x))))
+  (and (clos-raw-instance-p x)
+       (clos-subclassp (aref x 1) (clos-find-class 'CLASS))
+       t))
 
 (defun generic-function-object-p (fn)
-  "Whether FN is the function installed for a closette generic function."
-  (let ((table (clos-symbol "*FUNCALLABLE-INSTANCES*")))
-    (and table (boundp table) (gethash fn (symbol-value table)) t)))
+  "Whether FN is a generic function."
+  (let ((instance (clos-funcallable-object fn)))
+    (and instance
+	 (clos-subclassp (aref instance 1) (clos-find-class 'GENERIC-FUNCTION))
+	 t)))
+
+(defun check-generic-function-keywords (args keywords)
+  "Check the names of the keyword arguments ARGS of a generic function.
+KEYWORDS has those accepted, or is T if any are."
+  (let ((unknown nil)
+	(allowed 'unset))
+    (while args
+      (let ((key (car args)))
+	(unless (and (symbolp key) (consp (cdr args)))
+	  (ERROR 'PROGRAM-ERROR))
+	(cond
+	  ((eq key (kw ALLOW-OTHER-KEYS))
+	   (when (eq allowed 'unset)
+	     (setq allowed (cadr args))))
+	  ((or (eq keywords 'T) (memq key keywords)))
+	  (t
+	   (setq unknown t))))
+      (setq args (cddr args)))
+    (when (and unknown (memq allowed '(unset nil)))
+      (ERROR 'PROGRAM-ERROR))))
 
 (defvar clos-funcallable-objects (make-hash-table :test 'eq :weakness 'key))
 
@@ -143,13 +186,8 @@
        (RATIO 'RATIO)
        (COMPLEX 'COMPLEX)))))
 
-(defvar *std-instance-tag* nil
-  "The tag closette's DEFSTRUCT puts in slot 0 of every CLOS instance.")
-
 (defun clos-instance-p (object)
-  (setq object (or (clos-funcallable-object object) object))
-  (and *std-instance-tag* (vectorp object) (> (length object) 0)
-       (eq (aref object 0) *std-instance-tag*)))
+  (clos-raw-instance-p (or (clos-funcallable-object object) object)))
 
 (defun clos-instance-of-type-p (object type)
   "Whether OBJECT is a CLOS instance of the closette class named TYPE.
@@ -159,17 +197,23 @@ although ERROR's own TYPEP predicate only knows the built-in conditions."
        (let ((class (clos-find-class type)))
 	 (and class (clos-typep object class)))))
 
-(defun clos-find-class (name)
-  "The closette class named NAME, or nil."
-  (and (symbolp name) (clos-function "FIND-CLASS")
-       (ignore-errors (clos-call "FIND-CLASS" name nil))))
-
 (defun clos-typep (object class)
-  (and (clos-call "SUBCLASSP" (clos-call "CLASS-OF" object) class) 'T))
+  (let ((instance (or (clos-funcallable-object object) object)))
+    (and (clos-subclassp (if (clos-raw-instance-p instance)
+			     (aref instance 1)
+			   (clos-call "CLASS-OF" object))
+			 class)
+	 'T)))
+
+(defun clos-proper-name (class)
+  "The name by which CLASS can be found, or nil."
+  (let ((name (clos-call "CLASS-NAME" class)))
+    (and name (symbolp name) (eq (clos-find-class name) class) name)))
 
 (defun expand-type (orig-type env)
   (if (classp orig-type)
-      (expand-type (clos-call "CLASS-NAME" orig-type) env)
+      (let ((name (clos-proper-name orig-type)))
+	(if name (expand-type name env) orig-type))
       (let* ((type (ensure-list orig-type))
 	     (fn (gethash (first type) *deftype-expanders*)))
 	(if fn
@@ -306,10 +350,9 @@ although ERROR's own TYPEP predicate only knows the built-in conditions."
     ((0 1)		'BIT)
     (t
      (cond
-       ((generic-function-object-p object)
-	(clos-call "CLASS-NAME" (clos-call "CLASS-OF" object)))
        ((clos-instance-p object)
-	(clos-call "CLASS-NAME" (clos-call "CLASS-OF" object)))
+	(let ((class (clos-call "CLASS-OF" object)))
+	  (or (clos-proper-name class) class)))
        (t
      (ecase (type-of object)
        ;; This is supposed to be an exhaustive enumeration of all
