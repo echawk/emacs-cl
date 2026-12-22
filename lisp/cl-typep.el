@@ -78,7 +78,9 @@
   (and (COMPLEXP object)
        (star-or
 	type
-	(unless (cl:values (SUBTYPEP type 'REAL))
+	(unless (or (memq type '(REAL FLOAT SHORT-FLOAT SINGLE-FLOAT DOUBLE-FLOAT
+				 LONG-FLOAT RATIONAL INTEGER))
+		    (cl:values (SUBTYPEP type 'REAL)))
 	  (ERROR "(COMPLEX ~S) is not a valid type specifier." type))
 	'T)))
 
