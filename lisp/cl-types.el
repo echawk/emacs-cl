@@ -84,11 +84,19 @@
 ;;; CLOSETTE package, which emacs-cl represents as uninterned Elisp symbols,
 ;;; so they have to be looked up by name; and its functions are interpreted
 ;;; CL closures, so they must be invoked through emacs-cl's own APPLY.
+(defvar *clos-symbols* (make-hash-table :test #'equal))
+
+(defun clos-symbol (name)
+  "Closette's symbol NAME, once it is bound or fbound."
+  (or (gethash name *clos-symbols*)
+      (let* ((package (and (fboundp 'FIND-PACKAGE) (FIND-PACKAGE "CLOSETTE")))
+	     (symbol (and package (cl:values (FIND-SYMBOL name package)))))
+	(when (and symbol (or (fboundp symbol) (boundp symbol)))
+	  (puthash name symbol *clos-symbols*)))))
+
 (defun clos-function (name)
-  (let ((package (and (fboundp 'FIND-PACKAGE) (FIND-PACKAGE "CLOSETTE"))))
-    (when package
-      (let ((symbol (FIND-SYMBOL name package)))
-	(and symbol (fboundp symbol) (symbol-function symbol))))))
+  (let ((symbol (clos-symbol name)))
+    (and symbol (fboundp symbol) (symbol-function symbol))))
 
 (defun clos-call (name &rest args)
   (APPLY (clos-function name) args))
