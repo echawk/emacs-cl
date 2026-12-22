@@ -117,14 +117,31 @@
 
 (defun generic-function-object-p (fn)
   "Whether FN is the function installed for a closette generic function."
-  (when (FIND-PACKAGE "CLOSETTE")
-    (let ((table (FIND-SYMBOL "*FUNCALLABLE-INSTANCES*" "CLOSETTE")))
-      (and table (boundp table) (gethash fn (symbol-value table)) t))))
+  (let ((table (clos-symbol "*FUNCALLABLE-INSTANCES*")))
+    (and table (boundp table) (gethash fn (symbol-value table)) t)))
 
 (defvar clos-funcallable-objects (make-hash-table :test 'eq :weakness 'key))
 
 (defun clos-funcallable-object (function)
   (car (gethash function clos-funcallable-objects)))
+
+;;; BUILT-IN-CLASS-OF asks this first, because its own TYPECASE is slow.
+(defun built-in-class-name (object)
+  "The name of the class of OBJECT if its representation alone tells, or nil."
+  (cond
+    ((null object) 'NULL)
+    ((symbolp object) 'SYMBOL)
+    ((consp object) 'CONS)
+    ((integerp object) 'INTEGER)
+    ((floatp object) 'FLOAT)
+    ((stringp object) 'STRING)
+    ((hash-table-p object) 'HASH-TABLE)
+    ((and (vectorp object) (> (length object) 0))
+     (case (aref object 0)
+       (CHARACTER 'CHARACTER)
+       (STRING 'STRING)
+       (RATIO 'RATIO)
+       (COMPLEX 'COMPLEX)))))
 
 (defvar *std-instance-tag* nil
   "The tag closette's DEFSTRUCT puts in slot 0 of every CLOS instance.")

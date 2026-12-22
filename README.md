@@ -2,12 +2,16 @@
 
 Emacs Common Lisp is an implementation of Common Lisp, written in Emacs
 Lisp. It does not yet purport to conform to the ANSI standard since, among
-other things, pretty printing is missing and CLOS is the subset provided by
-Closette (the reference implementation from *The Art of the Metaobject
-Protocol*, vendored as `lisp/closette.lisp`). However, most other Common
-Lisp features like lexical closures, packages, readtables, multiple values,
-bignums, adjustable arrays, etc, are present. At this stage many
+other things, CLOS is the subset provided by Closette (the reference
+implementation from *The Art of the Metaobject Protocol*, vendored as
+`lisp/closette.lisp`). However, most other Common Lisp features like
+lexical closures, packages, readtables, multiple values, bignums,
+adjustable arrays, pretty printing, etc, are present. At this stage many
 bugs remain and error checking is sparse.
+
+The first use of the pretty printer, or of a `FORMAT` directive beyond the
+simple ones, takes a second or two because it loads the libraries that
+implement them.
 
 This implementation provides a Common Lisp environment, separate from
 Emacs Lisp, running in Emacs. It does not intend to extend Emacs Lisp

@@ -122,7 +122,7 @@
      (when (SPECIAL-OPERATOR-P object)
        (FORMAT stream "~%It is a special operator."))
      (when (boundp object)
-       (FORMAT stream "~%~:[Constant ~]Value: ~S"
+       (FORMAT stream "~%~:[Constant ~;~]Value: ~S"
 	       (not (CONSTANTP object)) (symbol-value object)))
      (cond
        ((MACRO-FUNCTION object)

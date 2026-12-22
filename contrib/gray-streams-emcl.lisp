@@ -9,7 +9,7 @@
            #:fundamental-character-input-stream #:fundamental-character-output-stream
            #:fundamental-binary-input-stream #:fundamental-binary-output-stream
            #:stream-element-type #:stream-write-char #:stream-write-string
-           #:stream-line-column #:stream-start-line-p #:stream-advance-to-column
+           #:stream-line-column #:stream-line-length #:stream-start-line-p #:stream-advance-to-column
            #:stream-terpri #:stream-fresh-line
            #:stream-finish-output #:stream-force-output #:stream-clear-output
            #:stream-read-char #:stream-unread-char #:stream-read-char-no-hang
@@ -39,6 +39,7 @@
 (defgeneric stream-write-char (stream character))
 (defgeneric stream-write-string (stream string &optional start end))
 (defgeneric stream-line-column (stream))
+(defgeneric stream-line-length (stream))
 (defgeneric stream-start-line-p (stream))
 (defgeneric stream-advance-to-column (stream column))
 (defgeneric stream-terpri (stream))
@@ -83,8 +84,14 @@
     (stream-write-char stream (char string index))))
 
 (defmethod stream-line-column (stream)
-  (declare (ignore stream))
+  (el:|stream-output-column| stream))
+
+(defmethod stream-line-column ((stream fundamental-stream))
   nil)
+
+(defmethod stream-line-length (stream)
+  (declare (ignore stream))
+  80)
 
 (defmethod stream-start-line-p (stream)
   (eql (stream-line-column stream) 0))
@@ -181,3 +188,5 @@
 (setf el:|*gray-stream-class*| (find-class 'fundamental-stream)
       el:|*gray-input-stream-class*| (find-class 'fundamental-input-stream)
       el:|*gray-output-stream-class*| (find-class 'fundamental-output-stream))
+
+(pushnew :gray-streams-line-length *features*)

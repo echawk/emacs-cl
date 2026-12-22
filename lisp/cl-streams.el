@@ -13,6 +13,7 @@
   (position 0)
   end
   fresh-line-p
+  (column 0)
   (unread-buffer nil)
   read-fn
   write-fn)
@@ -39,8 +40,15 @@
        (clos-instance-p stream)
        (clos-typep stream *gray-output-stream-class*)))
 
+(defvar *gray-stream-symbols* (make-hash-table :test #'equal))
+
 (defun gray-stream-call (name stream &rest arguments)
-  (apply #'FUNCALL (FIND-SYMBOL name "NONTRIVIAL-GRAY-STREAMS") stream arguments))
+  (apply #'FUNCALL
+         (or (gethash name *gray-stream-symbols*)
+             (puthash name
+                      (cl:values (FIND-SYMBOL name "NONTRIVIAL-GRAY-STREAMS"))
+                      *gray-stream-symbols*))
+         stream arguments))
 
 (defun gray-open-stream-call (name stream &rest arguments)
   (unless (OPEN-STREAM-P stream)
@@ -229,8 +237,28 @@
         (unless fn
           (stream-error stream))
         (funcall fn char stream)
-        (setf (STREAM-fresh-line-p stream) (ch= char 10))))
+        (if (setf (STREAM-fresh-line-p stream) (ch= char 10))
+            (setf (STREAM-column stream) 0)
+          (incf (STREAM-column stream)))))
     char))
+
+(defun stream-output-column (stream)
+  "The column the next character written to STREAM goes to."
+  (case (aref stream 0)
+    (SYNONYM-STREAM
+     (output-stream-column (symbol-value (SYNONYM-STREAM-SYMBOL stream))))
+    (TWO-WAY-STREAM
+     (output-stream-column (TWO-WAY-STREAM-OUTPUT-STREAM stream)))
+    (t
+     (if (bufferp (STREAM-content stream))
+         (with-current-buffer (STREAM-content stream)
+           (current-column))
+       (STREAM-column stream)))))
+
+(defun output-stream-column (stream)
+  (if (gray-stream-p stream)
+      (gray-open-stream-call "STREAM-LINE-COLUMN" stream)
+    (stream-output-column stream)))
 
 (cl:defun READ-LINE (&OPTIONAL stream-designator (eof-error-p T)
 			       eof-value recursive-p)
@@ -534,7 +562,8 @@
     (if (listp contents)
         (prog1 (concat (nreverse contents))
           (setf (STRING-STREAM-string stream) nil
-                (STREAM-fresh-line-p stream) T))
+                (STREAM-fresh-line-p stream) T
+                (STREAM-column stream) 0))
       contents)))
 
 (cl:defun MAKE-STRING-INPUT-STREAM (string &OPTIONAL (start 0) end)

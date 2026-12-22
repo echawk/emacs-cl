@@ -3,430 +3,464 @@
 ;;; Copyright (C) 2003, 2004 Lars Brinkhoff.
 ;;; This file implements the FORMAT function from chapter 22, Printer.
 
-;;; This implementation is somewhat silly.  I don't know what I was
-;;; thinking.  I will improve it later.
+;;; The interpreter below handles the directives that need nothing but the
+;;; printer: ~A ~S ~W ~D ~B ~O ~X, ~R with a radix, ~C ~% ~& ~| ~~ ~P ~* ~?
+;;; ~{ ~} ~[ ~; ~] ~^ and tilde newline.  A control string that uses another
+;;; one, or is malformed, goes to Invistra, which is loaded on first use; see
+;;; contrib/printing-emcl.lisp.
 
 (IN-PACKAGE "EMACS-CL")
 
-;;; Some tests:
-;;; (FORMAT nil "~D~?~D" 1 "~X" '(10) 3)
-;;; (FORMAT nil "foo~[1~;2~:;3~]bar" -1)
-;;; (FORMAT nil "foo~@[~D~]bar~D" 1 2)
-;;; (FORMAT nil "foo~:[1~;2~]bar" t)
-;;; (FORMAT nil "foo~{ ~D~} bar" '(1 2 3))
-;;; (FORMAT nil "foo~@{ ~D~} bar" 1 2 3)
-;;; (FORMAT nil "foo~:{ ~D~} bar" '((1 4) (2) (3)))
-;;; (FORMAT nil "foo~:@{ ~D~} bar" '(1) '(2) '(3))
+;;; Parsing ----------------------------------------
 
-(defvar *format-directives* (make-hash-table :test #'eq))
+;;; A parsed control string is a list of strings and directives.  A directive
+;;; is (CHAR PARAMETERS COLONP ATP . REST).  REST is
+;;;   for ~{	the parsed body, and whether ~:} ends it
+;;;   for ~[	a list of parsed clauses, and whether the last is a default
 
-(defmacro* define-format-directive (char lambda-list &body body)
-  `(setf (gethash ,char *format-directives*)
-         (cl:lambda ,lambda-list ,@body)))
+(defvar *format-control-cache* (make-hash-table :test #'equal))
 
-(DEFSTRUCT (format-state (:conc-name nil)
-			 (:predicate nil)
-			 (:copier nil)
-			 (:constructor make-format-state (format-string
-							  format-args)))
-  format-args
-  format-string
-  (arg-index 0)
-  (format-index 0)
-  conditional-arg
-  conditional-index
-  iteration-kind
-  iteration-index
-  (conditional-printing-p t)
-  (iterative-printing-p t)
-  (nesting-stack nil))
+(defvar format-text)
+(defvar format-position)
 
-(defun printing-p (state)
-  (and (conditional-printing-p state)
-       (iterative-printing-p state)))
+(defun parse-format-control (string)
+  "The parsed form of STRING, as (host . ITEMS) or (library . ITEMS)."
+  (or (gethash string *format-control-cache*)
+      (progn
+	(when (> (hash-table-count *format-control-cache*) 1000)
+	  (clrhash *format-control-cache*))
+	(let ((items (let ((format-text string)
+			   (format-position 0))
+		       (catch 'format-library
+			 (car (parse-format-items nil))))))
+	  (puthash (copy-sequence string)
+		   (if (eq items 'library)
+		       (cons 'library
+			     (printing-library-call "PARSE-CONTROL-STRING"
+						    string))
+		       (cons 'host items))
+		   *format-control-cache*)))))
 
-(defun next-arg (state)
-  (when (printing-p state)
-    (prog1
-	(nth (arg-index state) (format-args state))
-      (incf (arg-index state)))))
+(defun format-needs-library ()
+  (throw 'format-library 'library))
 
-(defun next-char (state)
-  (prog1
-      (CHAR (format-string state) (format-index state))
-    (incf (format-index state))))
+(defun parse-format-char ()
+  (if (< format-position (length format-text))
+      (prog1 (aref format-text format-position)
+	(incf format-position))
+      (format-needs-library)))
 
-(defun push-nesting (state type &optional option)
-  (ecase type
-    (:conditional
-     (push (conditional-arg state) (nesting-stack state))
-     (push (conditional-index state) (nesting-stack state))
-     (push (conditional-printing-p state) (nesting-stack state)))
-    (:iteration
-     (unless option
-       (push (format-args state) (nesting-stack state))
-       (push (arg-index state) (nesting-stack state)))
-     (push (iterative-printing-p state) (nesting-stack state))
-     (push (iteration-kind state) (nesting-stack state))
-     (push (iteration-index state) (nesting-stack state)))))
+(defun parse-format-items (terminators)
+  "Parse up to a directive in TERMINATORS.  Return (ITEMS . DIRECTIVE)."
+  (let ((items nil)
+	(result nil))
+    (while (null result)
+      (let* ((start format-position)
+	     (end (or (string-match "~" format-text start)
+		      (length format-text))))
+	(when (> end start)
+	  (push (substring format-text start end) items))
+	(setq format-position end)
+	(if (= end (length format-text))
+	    (if terminators
+		(format-needs-library)
+		(setq result (list (nreverse items))))
+	    (let* ((directive (parse-format-directive))
+		   (char (car directive)))
+	      (cond
+		((memq char terminators)
+		 (setq result (cons (nreverse items) directive)))
+		((eq char ?\n)
+		 (when (cl-fourth directive)
+		   (push "\n" items))
+		 (unless (cl-third directive)
+		   (while (and (< format-position (length format-text))
+			       (memq (aref format-text format-position)
+				     '(32 9 10 12 13)))
+		     (incf format-position))))
+		((eq char ?{)
+		 ;; Only ~{~} takes its body from the arguments, not a body
+		 ;; without output.
+		 (let* ((emptyp (eq (string-match "~:?}" format-text
+						  format-position)
+				    format-position))
+			(body (parse-format-items '(?}))))
+		   (push (append directive
+				 (list (or (car body) (if emptyp nil '("")))
+				       (cl-fourth body)))
+			 items)))
+		((eq char ?\[)
+		 (push (append directive (parse-format-clauses directive))
+		       items))
+		(t
+		 (push directive items)))))))
+    result))
 
-(defun pop-nesting (state type &optional option)
-  (ecase type
-    (:conditional
-     (setf (conditional-printing-p state) (pop (nesting-stack state)))
-     (setf (conditional-index state) (pop (nesting-stack state)))
-     (setf (conditional-arg state) (pop (nesting-stack state))))
-    (:iteration
-     (setf (iteration-index state) (pop (nesting-stack state)))
-     (setf (iteration-kind state) (pop (nesting-stack state)))
-     (setf (iterative-printing-p state) (pop (nesting-stack state)))
-     (unless option
-       (setf (arg-index state) (pop (nesting-stack state)))
-       (setf (format-args state) (pop (nesting-stack state)))))))
+(defun parse-format-clauses (directive)
+  (let ((clauses nil)
+	(default nil)
+	(colonp (cl-third directive))
+	(atp (cl-fourth directive))
+	(clause nil))
+    (while (progn
+	     (setq clause (parse-format-items '(?\; ?\])))
+	     (push (car clause) clauses)
+	     (eq (cadr clause) ?\;))
+      (when default
+	(format-needs-library))
+      (setq default (cl-fourth clause)))
+    (when (or (and colonp atp)
+	      (and colonp (/= (length clauses) 2))
+	      (and atp (/= (length clauses) 1))
+	      (and default (or colonp atp)))
+      (format-needs-library))
+    (list (nreverse clauses) default)))
 
-
+(defconst format-directive-parameters
+  ;; The number of parameters, and the modifiers handled here.
+  '((?A 4 ":@") (?S 4 ":@") (?W 0 ":@")
+    (?D 4 ":@") (?B 4 ":@") (?O 4 ":@") (?X 4 ":@") (?R 5 ":@")
+    (?C 0 ":@") (?% 1 "") (?& 1 "") (?| 1 "") (?~ 1 "") (?\n 0 ":@")
+    (?P 0 ":@") (?* 1 ":@") (?? 0 "@") (?^ 3 ":")
+    (?{ 1 ":@") (?} 0 ":") (?\[ 1 ":@") (?\; 0 ":") (?\] 0 "")))
 
-;;; Basic Output ----------------------------------------
-
-(defun printing-char-p (char)
-  (and (not (ch= char 32)) (GRAPHIC-CHAR-P char)))
-
-(define-format-directive 67 (stream state atp colonp)	; ~C
-  (when (printing-p state)
-    (let ((char (next-arg state)))
+(defun parse-format-directive ()
+  (incf format-position)
+  (let ((parameters nil)
+	(colonp nil)
+	(atp nil)
+	(char nil)
+	(more t))
+    (while more
+      (setq more nil)
       (cond
-	(colonp
-	 (if (printing-char-p char)
-	     (WRITE-CHAR char stream)
-	     (WRITE-STRING (CHAR-NAME char) stream)))
-	(atp
-	 (WRITE char (kw STREAM) stream (kw READABLY) t))
+	((eq (string-match "[-+]?[0-9]+" format-text format-position)
+	     format-position)
+	 (push (string-to-number (match-string 0 format-text)) parameters)
+	 (setq format-position (match-end 0)
+	       char (parse-format-char)))
 	(t
-	 (WRITE-CHAR char stream))))))
+	 (setq char (parse-format-char))
+	 (when (memq char '(39 ?v ?V ?# ?,))
+	   (push (case char
+		   (39		(cl-char (parse-format-char)))
+		   ((?v ?V)	'argument)
+		   (?#		'count))
+		 parameters)
+	   (unless (eq char ?,)
+	     (setq char (parse-format-char))))))
+      (when (eq char ?,)
+	(setq more t)))
+    (while (memq char '(?: ?@))
+      (cond
+	((eq char ?:)
+	 (when colonp (format-needs-library))
+	 (setq colonp t))
+	(t
+	 (when atp (format-needs-library))
+	 (setq atp t)))
+      (setq char (parse-format-char)))
+    (setq char (upcase char)
+	  parameters (nreverse parameters))
+    (let ((entry (assq char format-directive-parameters)))
+      (when (or (null entry)
+		(> (length parameters) (cl-second entry))
+		(and colonp (not (find ?: (cl-third entry))))
+		(and atp (not (find ?@ (cl-third entry))))
+		;; ~:@C can describe a key sequence.
+		(and (eq char ?C) colonp atp)
+		;; Without a radix, ~R prints words.
+		(and (eq char ?R) (not (integerp (car parameters)))))
+	(format-needs-library)))
+    (list char parameters colonp atp)))
 
-(define-format-directive 37 (stream state atp colonp &OPTIONAL (n 1))	; ~%
-  (when (printing-p state)
-    (dotimes (i n)
-      (TERPRI stream))))
+;;; Interpretation ----------------------------------------
 
-(define-format-directive 38 (stream state atp colonp &OPTIONAL (n 1))	; ~&
-  (when (printing-p state)
-    (when (plusp n)
-      (FRESH-LINE stream)
-      (dotimes (i (1- n))
-	(TERPRI stream)))))
+(defvar format-all-arguments)
+(defvar format-arguments)
+;; The sublists after the current one in ~:{.
+(defvar format-outer-arguments nil)
 
-(define-format-directive 124 (stream state atp colonp &OPTIONAL (n 1))	; ~|
-  (when (printing-p state)
-    (dotimes (i n)
-      (WRITE-CHAR (ch 12) stream))))
+(defun next-format-argument ()
+  (cond
+    ((consp format-arguments)	(pop format-arguments))
+    ((null format-arguments)	(ERROR "No more arguments for FORMAT."))
+    (t				(type-error format-arguments 'LIST))))
 
-(define-format-directive 126 (stream state atp colonp &OPTIONAL (n 1))	; ~~
-  (when (printing-p state)
-    (dotimes (i n)
-      (WRITE-CHAR (ch 126) stream))))
+(defun format-parameters (parameters)
+  (mapcar (lambda (parameter)
+	    (case parameter
+	      (argument	(next-format-argument))
+	      (count	(length format-arguments))
+	      (t	parameter)))
+	  parameters))
 
-;;; Radix Control ----------------------------------------
+(defun move-format-argument (position)
+  (if (<= 0 position (length format-all-arguments))
+      (setq format-arguments (nthcdr position format-all-arguments))
+      (ERROR "There is no FORMAT argument ~D." position)))
 
-(define-format-directive 82 (stream state atp colonp &OPTIONAL radix mincol	; ~R
-				    padchar commachar comma-interval)
-  (when (printing-p state)
-    (let ((num (next-arg state)))
-      (if (null radix)
-	  nil ;TODO
-	  (WRITE num (kw STREAM) stream (kw BASE) radix (kw RADIX) nil)))))
+(defun format-argument-position ()
+  (- (length format-all-arguments) (length format-arguments)))
 
-(defun print-in-radix (num stream atp radix)
-  (when (and atp (not (ZEROP num)))
-    (WRITE-CHAR (ch 43) stream))
-  (WRITE num (kw STREAM) stream (kw ESCAPE) nil (kw RADIX) nil
-	     (kw BASE) radix (kw READABLY) nil))
-      
-(define-format-directive 68 (stream state atp colonp &OPTIONAL mincol padchar	; ~D
-				    commachar comma-interval)
-  (when (printing-p state)
-    (print-in-radix (next-arg state) stream atp 10)))
+(defun write-padded (string stream leftp mincol colinc minpad padchar)
+  (let ((padding (or minpad 0))
+	(colinc (or colinc 1)))
+    (unless (PLUSP colinc)
+      (type-error colinc '(INTEGER 1)))
+    (while (< (+ (length string) padding) (or mincol 0))
+      (incf padding colinc))
+    (unless leftp
+      (WRITE-STRING string stream))
+    (dotimes (_ padding)
+      (WRITE-CHAR (or padchar (ch 32)) stream))
+    (when leftp
+      (WRITE-STRING string stream))))
 
-(define-format-directive 66 (stream state atp colonp &OPTIONAL mincol padchar	; ~B
-				    commachar comma-interval)
-  (when (printing-p state)
-    (print-in-radix (next-arg state) stream atp 2)))
+(defun format-integer (number stream base atp colonp &optional mincol padchar
+			      commachar interval)
+  (if (INTEGERP number)
+      (let ((digits (integer-digits (ABS number) base)))
+	(when colonp
+	  (let ((interval (or interval 3))
+		(groups nil))
+	    (unless (and (integerp interval) (plusp interval))
+	      (type-error interval '(INTEGER 1)))
+	    (while (> (length digits) interval)
+	      (push (substring digits (- interval)) groups)
+	      (setq digits (substring digits 0 (- interval))))
+	    (setq digits
+		  (mapconcat #'identity (cons digits groups)
+			     (if commachar (string (el-char commachar)) ",")))))
+	(write-padded (concat (cond ((MINUSP number) "-") (atp "+")) digits)
+		      stream t mincol 1 0 padchar))
+      (let* ((*PRINT-BASE* base)
+	     (*PRINT-RADIX* nil))
+	(write-padded (PRINC-TO-STRING number) stream t mincol 1 0 padchar))))
 
-(define-format-directive 79 (stream state atp colonp &OPTIONAL mincol padchar	; ~O
-				    commachar comma-interval)
-  (when (printing-p state)
-    (print-in-radix (next-arg state) stream atp 8)))
+(defun format-directive (directive stream)
+  (let* ((char (car directive))
+	 (parameters (format-parameters (cl-second directive)))
+	 (colonp (cl-third directive))
+	 (atp (cl-fourth directive))
+	 (n (car parameters)))
+    (case char
+      ((?A ?S)
+       (let ((arg (next-format-argument)))
+	 (if (and (null parameters) (not (and colonp (null arg))))
+	     (if (eq char ?A) (PRINC arg stream) (PRIN1 arg stream))
+	     (write-padded (cond
+			     ((and colonp (null arg))	"()")
+			     ((eq char ?A)		(PRINC-TO-STRING arg))
+			     (t				(PRIN1-TO-STRING arg)))
+			   stream atp n (cl-second parameters)
+			   (cl-third parameters) (cl-fourth parameters)))))
+      (?W
+       (let ((*PRINT-PRETTY* (or colonp *PRINT-PRETTY*))
+	     (*PRINT-LEVEL* (if atp nil *PRINT-LEVEL*))
+	     (*PRINT-LENGTH* (if atp nil *PRINT-LENGTH*)))
+	 (WRITE (next-format-argument) (kw STREAM) stream)))
+      (?D
+       (apply #'format-integer (next-format-argument) stream 10 atp colonp
+	      parameters))
+      (?B
+       (apply #'format-integer (next-format-argument) stream 2 atp colonp
+	      parameters))
+      (?O
+       (apply #'format-integer (next-format-argument) stream 8 atp colonp
+	      parameters))
+      (?X
+       (apply #'format-integer (next-format-argument) stream 16 atp colonp
+	      parameters))
+      (?R
+       (unless (<= 2 n 36)
+	 (type-error n '(INTEGER 2 36)))
+       (apply #'format-integer (next-format-argument) stream n atp colonp
+	      (cdr parameters)))
+      (?C
+       (let ((arg (next-format-argument)))
+	 (unless (CHARACTERP arg)
+	   (type-error arg 'CHARACTER))
+	 (cond
+	   (atp
+	    (let ((*PRINT-ESCAPE* T))
+	      (PRINT-OBJECT arg stream)))
+	   ((and colonp
+		 (or (ch= arg 32) (not (GRAPHIC-CHAR-P arg)))
+		 (CHAR-NAME arg))
+	    (WRITE-STRING (CHAR-NAME arg) stream))
+	   (t
+	    (WRITE-CHAR arg stream)))))
+      (?%
+       (dotimes (_ (or n 1))
+	 (TERPRI stream)))
+      (?&
+       (when (plusp (or n 1))
+	 (FRESH-LINE stream)
+	 (dotimes (_ (1- (or n 1)))
+	   (TERPRI stream))))
+      (?|
+       (dotimes (_ (or n 1))
+	 (WRITE-CHAR (ch 12) stream)))
+      (?~
+       (dotimes (_ (or n 1))
+	 (WRITE-CHAR (ch 126) stream)))
+      (?P
+       (when colonp
+	 (move-format-argument (1- (format-argument-position))))
+       (let ((pluralp (not (EQL (next-format-argument) 1))))
+	 (WRITE-STRING (if atp
+			   (if pluralp "ies" "y")
+			   (if pluralp "s" ""))
+		       stream)))
+      (?*
+       (move-format-argument
+	(cond
+	  (atp		(or n 0))
+	  (colonp	(- (format-argument-position) (or n 1)))
+	  (t		(+ (format-argument-position) (or n 1))))))
+      (??
+       (let ((control (next-format-argument)))
+	 (if atp
+	     (format-in-place control stream)
+	     (let ((args (next-format-argument)))
+	       (unless (listp args)
+		 (type-error args 'LIST))
+	       (format-to-stream stream control args)))))
+      (?^
+       ;; A parameter ~V that is nil counts as omitted.
+       (setq parameters (remq nil parameters)
+	     n (car parameters))
+       (when (cond
+	       ((null parameters)
+		(null (if colonp format-outer-arguments format-arguments)))
+	       ((cl-third parameters)
+		(cl:<= n (cl-second parameters) (cl-third parameters)))
+	       ((cl-second parameters)
+		(EQL n (cl-second parameters)))
+	       (t
+		(EQL n 0)))
+	 (throw (if colonp 'format-outer-exit 'format-exit) t)))
+      (?\[
+       (format-conditional stream n colonp atp (nth 4 directive)
+			   (nth 5 directive)))
+      (?{
+       (format-iteration stream n colonp atp (nth 4 directive)
+			 (nth 5 directive))))))
 
-(define-format-directive 88 (stream state atp colonp &OPTIONAL mincol padchar	; ~X
-				    commachar comma-interval)
-  (when (printing-p state)
-    (print-in-radix (next-arg state) stream atp 16)))
+(defun format-in-place (control stream)
+  "Process CONTROL using the arguments of the control string around it."
+  (let ((parsed (and (STRINGP control)
+		     (parse-format-control (el-string control)))))
+    (if (eq (car parsed) 'host)
+	(catch 'format-exit
+	  (format-items (cdr parsed) stream))
+	(setq format-arguments
+	      (format-to-stream stream control format-arguments)))))
 
-;;; Floating Point Printers ----------------------------------------
-
-;;; TODO: ~F
-;;; TODO: ~E
-;;; TODO: ~G
-;;; TODO: ~$
-
-;;; Printer Operations ----------------------------------------
-
-(define-format-directive 65 (stream state atp colonp	; ~A
-			     &OPTIONAL mincol colinc minpad padchar)
-  (when (printing-p state)
-    (PRINC (next-arg state) stream)))
-
-(define-format-directive 83 (stream state atp colonp	; ~S
-			     &OPTIONAL mincol colinc minpad padchar)
-  (when (printing-p state)
-    (PRIN1 (next-arg state) stream)))
-
-(define-format-directive 87 (stream state atp colonp)	; ~W
-  (when (printing-p state)
-    (let ((*PRINT-PRETTY* colonp)
-	  (*PRINT-LEVEL* (if atp nil *PRINT-LEVEL*))
-	  (*PRINT-LENGTH* (if atp nil *PRINT-LENGTH*)))
-      (WRITE (next-arg state) (kw STREAM) stream))))
-
-;;; Pretty Printer Operations ----------------------------------------
-
-(define-format-directive 95 (stream state atp colonp &REST args)	; ~_
-  (when (printing-p state)
-    (PPRINT-NEWLINE (if atp
-			(if colonp (kw MANDATORY) (kw MISER))
-			(if colonp (kw FILL) (kw LINEAR)))
-		    stream)))
-
-;;; TODO: ~<
-(define-format-directive 60 (stream state atp colonp)			; ~<
-  nil)
-
-(define-format-directive 73 (stream state atp colonp &OPTIONAL (n 0))	; ~I
-  (when (printing-p state)
-    (PPRINT-INDENT (if colonp (kw CURRENT) (kw BLOCK)) n stream)))
-
-(define-format-directive 47 (stream state atp colonp &REST args)	; ~/
-  (when (printing-p state)
-    (let ((name "")
-	  (package *cl-user-package*)
-	  char)
-      (while (not (ch= (setq char (next-char state)) 47))
-	(when (and (ch= char 58) (eq package *cl-user-package*))
-	  (setq package name)
-	  (setq name "")
-	  (when (ch= (setq char (next-char state)) 58)
-	    (setq char (next-char state))))
-	(setq name (concat name (string (char-upcase-code char)))))
-      (MULTIPLE-VALUE-BIND (symbol found) (FIND-SYMBOL name package)
-	(APPLY (symbol-function symbol)
-	       stream (next-arg state) colonp atp args)))))
-
-;;; Layout Control ----------------------------------------
-
-(define-format-directive 84 (stream state atp colonp &OPTIONAL column increment) ; ~T
-  (when (and (printing-p state) (gray-output-stream-p stream) (not colonp))
-    (let* ((column (or column 1))
-           (increment (or increment 1))
-           (current (gray-open-stream-call "STREAM-LINE-COLUMN" stream))
-           (target (cond
-                    ((null current) (unless atp column))
-                    (atp (let ((minimum (+ current column)))
-                           (+ minimum (if (zerop increment) 0
-                                        (mod (- minimum) increment)))))
-                    ((< current column) column)
-                    ((zerop increment) current)
-                    (t (+ current (- increment (mod (- current column) increment)))))))
-      (unless (and target (gray-open-stream-call "STREAM-ADVANCE-TO-COLUMN" stream target))
-        (dotimes (i (if current (- target current) (if atp column 2)))
-          (WRITE-CHAR (ch 32) stream))))))
-
-;;; TODO: ~<
-(define-format-directive 60 (stream state atp colonp)			; ~<
-  nil)
-
-;;; TODO: ~>
-(define-format-directive 62 (stream state atp colonp)			; ~>
-  nil)
-
-;;; Control-Flow Operations ----------------------------------------
-
-(define-format-directive 42 (stream state atp colonp &OPTIONAL n)	; ~*
-  (when (printing-p state)
-    (cond
-      (atp	(setf (arg-index state) (or n 0)))
-      (colonp	(decf (arg-index state) (or n 1)))
-      (t	(incf (arg-index state) (or n 1))))))
-
-(defun check-condition (state &optional colonp)
-  (setf (conditional-printing-p state)
-	(or (and colonp (not (null (conditional-arg state))))
-	    (eq (conditional-arg state) (conditional-index state))))
-  (when (conditional-printing-p state)
-    (setf (conditional-arg state) nil)))
-
-(define-format-directive 91 (stream state atp colonp &OPTIONAL n)     ; ~[
-  (push-nesting state :conditional)
+(defun format-conditional (stream n colonp atp clauses default)
   (cond
     (colonp
-     (setf (conditional-arg state) (if (next-arg state) 1 0))
-     (setf (conditional-index state) 0)
-     (check-condition state))
+     (format-items (if (next-format-argument) (cl-second clauses) (car clauses))
+		   stream))
     (atp
-     (when (setf (conditional-printing-p state) (next-arg state))
-       (decf (arg-index state))))
+     (if (car format-arguments)
+	 (format-items (car clauses) stream)
+	 (next-format-argument)))
     (t
-     (setf (conditional-arg state) (or n (next-arg state)))
-     (setf (conditional-index state) 0)
-     (check-condition state))))
+     (let ((index (or n (next-format-argument))))
+       (unless (INTEGERP index)
+	 (type-error index 'INTEGER))
+       (cond
+	 ((and (integerp index) (< -1 index (length clauses)))
+	  (format-items (nth index clauses) stream))
+	 (default
+	  (format-items (car (last clauses)) stream)))))))
 
-(define-format-directive 93 (stream state atp colonp)		      ; ~]
-  (pop-nesting state :conditional))
-
-(define-format-directive 123 (stream state atp colonp &OPTIONAL n)	; ~{
-  (if atp
-      (progn
-	(push-nesting state :iteration :at)
-	(setf (iteration-kind state) :at))
-      (let ((arg (next-arg state)))
-	(push-nesting state :iteration)
-	(setf (format-args state) arg)
-	(setf (iteration-kind state) nil)
-	(setf (arg-index state) 0)))
-  (setf (iteration-index state) (format-index state))
-  (when colonp
-    (let ((arg (next-arg state)))
-      (push-nesting state :iteration)
-      (setf (format-args state) arg))
-    (setf (arg-index state) 0)
-    (setf (iteration-kind state) :colon)))
-
-(define-format-directive 125 (stream state atp colonp &OPTIONAL n)	; ~}
-  (cond
-    ((eq (iteration-kind state) :colon)
-     (pop-nesting state :iteration)
-     (if (>= (arg-index state) (length (format-args state)))
-	 (pop-nesting state :iteration (iteration-kind state))
-	 (let ((arg (next-arg state)))
-	   (setf (format-index state) (iteration-index state))
-	   (push-nesting state :iteration)
-	   (setf (format-args state) arg)
-	   (setf (arg-index state) 0)
-	   (setf (iteration-kind state) :colon))))
-    ((>= (arg-index state) (length (format-args state)))
-     (pop-nesting state :iteration (iteration-kind state)))
-    (t
-     (setf (format-index state) (iteration-index state)))))
-
-(define-format-directive 63 (stream state atp colonp)	; ~?
-  (when (printing-p state)
-    (let* ((format (next-arg state))
-	   (args (next-arg state)))
-      (apply #'FORMAT stream format args))))
-
-;;; Miscellaneous Operations ----------------------------------------
-
-;;; TODO: ~(
-(define-format-directive 40 (stream state atp colonp)	; ~(
-  nil)
-
-;;; TODO: ~)
-(define-format-directive 41 (stream state atp colonp)	; ~)
-  nil)
-
-(define-format-directive 80 (stream state atp colonp)	; ~P
-  (when (printing-p state)
-    (when colonp
-      (decf (arg-index state)))
-    (let ((pluralp (not (eq (next-arg state) 1))))
-      (if atp
-	  (WRITE-STRING (if pluralp "ies" "y") stream)
-	  (when pluralp
-	    (WRITE-CHAR (ch 115) stream))))))
-
-;;; Miscellaneous Pseudo-Operations ----------------------------------------
-
-(define-format-directive 59 (stream state atp colonp)		      ; ~;
-  (when (conditional-index state) ; Ugly hack!
-    (incf (conditional-index state)))
-  (check-condition state colonp))
-
-(define-format-directive 94 (stream state atp colonp &OPTIONAL n1 n2 n3)	; ~^
-  (when (and (printing-p state)
-	     (cond
-	       ((null n1)	(>= (arg-index state)
-				    (length (format-args state))))
-	       ((null n2)	(zerop n1))
-	       ((null n3)	(eq n1 n2))
-	       (t		(cl:<= n1 n2 n3))))
-    (if (iteration-index state)
-	(progn
-	  (setf (iterative-printing-p state) nil)
-	  (when colonp
-	    (setf (arg-index state) (length (format-args state)))))
-	(setf (format-index state) (LENGTH (format-string state))))))
-
-(define-format-directive 10 (stream state atp colonp)
-  (when (printing-p state)
+(defun format-iteration (stream limit colonp atp body at-least-once)
+  (let* ((control (unless body (next-format-argument)))
+	 (parsed (and (STRINGP control)
+		      (parse-format-control (el-string control))))
+	 (args (if atp format-arguments (next-format-argument))))
+    (when (eq (car parsed) 'host)
+      (setq body (cdr parsed)
+	    control nil))
+    (unless (listp args)
+      (type-error args 'LIST))
     (when atp
-      (TERPRI stream))
-    (when (not colonp)
-      (let ((char (CHARACTER " ")))
-	(while (and (< (format-index state) (LENGTH (format-string state)))
-		    (progn
-		      (setq char (next-char state))
-		      (whitespacep char))))
-	(unless (whitespacep char)
-	  (decf (format-index state)))))))
+      (setq format-arguments nil))
+    (setq args
+	  (let ((format-all-arguments args)
+		(format-arguments args))
+	    (catch 'format-outer-exit
+	      (while (and (or format-arguments at-least-once)
+			  (or (null limit) (plusp limit)))
+		(setq at-least-once nil)
+		(when limit
+		  (decf limit))
+		(if colonp
+		    (let* ((sublist (and format-arguments
+					 (next-format-argument)))
+			   (format-outer-arguments format-arguments)
+			   (format-all-arguments sublist)
+			   (format-arguments sublist))
+		      (unless (listp sublist)
+			(type-error sublist 'LIST))
+		      (catch 'format-exit
+			(if control
+			    (format-in-place control stream)
+			    (format-items body stream))))
+		    (when (catch 'format-exit
+			    (if control
+				(format-in-place control stream)
+				(format-items body stream))
+			    nil)
+		      (setq limit 0)))))
+	    format-arguments))
+    (when atp
+      (setq format-arguments args))))
 
-
+(defun format-items (items stream)
+  (dolist (item items)
+    (if (stringp item)
+	(WRITE-STRING item stream)
+	(format-directive item stream))))
 
-(cl:defmacro FORMATTER (format)
-  (unless (STRINGP format)
-    (type-error format 'STRING))
-  ;; TODO: better implementation
-  (let ((env (augment-environment nil :variable '(format))))
-    (set-lexical-value 'format env format)
-    (enclose '(LAMBDA (*STANDARD-OUTPUT* &REST args)
-	        (APPLY (FUNCTION FORMAT) T format args)
-	        nil)
-	     env (format "\"formatter \"%s\"\"" format))))
+(defun format-to-stream (stream control args)
+  "Format ARGS to STREAM.  Return the arguments CONTROL did not use."
+  (if (FUNCTIONP control)
+      (APPLY control stream args)
+      (let ((parsed (parse-format-control (el-string control))))
+	(if (eq (car parsed) 'host)
+	    (let ((format-all-arguments args)
+		  (format-arguments args)
+		  (format-outer-arguments nil))
+	      (catch 'format-outer-exit
+		(catch 'format-exit
+		  (format-items (cdr parsed) stream)))
+	      format-arguments)
+	    (printing-library-call "FORMAT-ITEMS" stream (cdr parsed) args)))))
 
-(defun FORMAT (stream-designator format &rest args)
-  (let ((stream (or (and (eq stream-designator 'T) *STANDARD-OUTPUT*)
-		    stream-designator
-		    (MAKE-STRING-OUTPUT-STREAM))))
-    (if (FUNCTIONP format)
-	(APPLY format stream args)
-	(let ((state (make-format-state format args)))
-	  (while (< (format-index state) (LENGTH format))
-	    (let ((char (next-char state)))
-	      (cond
-		((ch= char 126)
-		 (let ((atp nil)
-		       (colonp nil)
-		       (parameters nil))
-		   (setq char (next-char state))
-		   (let ((number nil))
-		     (while (FIND char "0123456789,")
-		       (if (ch= char 44)
-			   (progn (push number parameters) (setq number nil))
-			 (setq number (+ (* (or number 0) 10) (- (CHAR-CODE char) 48))))
-		       (setq char (next-char state)))
-		     (when number (push number parameters)))
-		   (while (FIND char ":@")
-		     (cond
-		       ((ch= char 58)	(setq colonp t))
-		       ((ch= char 64)	(setq atp t)))
-		     (setq char (next-char state)))
-		   (let ((fn (gethash (char-upcase-code char)
-				      *format-directives*)))
-		     (if (null fn)
-			 (ERROR "Uknown FORMAT directive ~~~A" char)
-			 (apply fn stream state atp colonp
-                                (when (eq (char-upcase-code char) 84)
-                                  (nreverse parameters)))))))
-		((printing-p state)
-		 (WRITE-CHAR char stream)))))))
-    (if stream-designator
-	nil
-	(GET-OUTPUT-STREAM-STRING stream))))
+(cl:defmacro FORMATTER (control)
+  (unless (STRINGP control)
+    (type-error control 'STRING))
+  (with-gensyms (stream args)
+    `(FUNCTION (LAMBDA (,stream &REST ,args)
+		 (format-to-stream ,stream ,control ,args)))))
+
+(defun FORMAT (destination control &rest args)
+  (cond
+    ((null destination)
+     (let ((stream (MAKE-STRING-OUTPUT-STREAM)))
+       (format-to-stream stream control args)
+       (GET-OUTPUT-STREAM-STRING stream)))
+    ((STRINGP destination)
+     (format-to-stream (make-fill-pointer-output-stream destination)
+		       control args)
+     (cl:values nil))
+    (t
+     (format-to-stream (if (memq destination '(T t))
+			   *STANDARD-OUTPUT*
+			   destination)
+		       control args)
+     (cl:values nil))))
