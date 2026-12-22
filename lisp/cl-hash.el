@@ -134,16 +134,17 @@
 
 (defun hashlist (hash)
   (let ((list nil))
-    (maphash (lambda (k v) (push (cons k v) list)) hash)
+    (maphash (lambda (k v) (push (cons k v) list)) (htab hash))
     list))
 
 (cl:defmacro WITH-HASH-TABLE-ITERATOR ((name hash) &body body)
   (with-gensyms (list)
     `(LET ((,list (hashlist ,hash)))
        (MACROLET ((,name ()
-		    (QUOTE (IF (NULL ,list) (cl:values nil nil nil)
+		    (QUOTE (IF (NULL ,list)
+			       nil
 			       (LET ((cons (POP ,list)))
-				 (cl:values T (CAR cons) (CDR cons)))))))
+				 (VALUES T (CAR cons) (CDR cons)))))))
 	 ,@body))))
 
 (defun CLRHASH (hash)

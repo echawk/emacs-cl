@@ -21,20 +21,15 @@
 (defun expand-do (let setq vars test result forms)
   (with-gensyms (start)
     (MULTIPLE-VALUE-BIND (body decls) (parse-body forms)
-      (let ((block `(TAGBODY
-		      ,start
-		      ,@(when test `((WHEN ,test (RETURN (PROGN ,@result)))))
-		      ,@(if decls
-		    	    `((LOCALLY (DECLARE ,@decls) ,@body))
-		    	    body)
-		      ,@(when vars `((,setq ,@(var-steps vars))))
-		      (GO ,start))))
-	`(BLOCK nil
-	   ,(cond
-	     (vars	`(,let ,(var-inits vars)
-			   ,@(when decls `((DECLARE ,@decls))) ,block))
-	     (decls	`(LOCALLY (DECLARE ,@decls) ,block))
-	     (t		block)))))))
+      `(BLOCK nil
+	 (,let ,(var-inits vars)
+	   (DECLARE ,@decls)
+	   (TAGBODY
+	      ,start
+	      (WHEN ,test (RETURN (PROGN ,@result)))
+	      ,@body
+	      (,setq ,@(var-steps vars))
+	      (GO ,start)))))))
 
 (cl:defmacro DO (vars (test &rest result) &body body)
   (expand-do 'LET 'PSETQ vars test result body))
@@ -44,11 +39,11 @@
 
 (cl:defmacro DOTIMES ((var count &optional result) &body body)
   (with-gensyms (end)
+    ;; VAR is the number of iterations when RESULT is evaluated.
     `(DO ((,var 0 (,(INTERN "1+" "CL") ,var))
 	  (,end ,count))
          ((,(INTERN ">=" *cl-package*) ,var ,end)
-	  (LET ((,var (MAX ,count 0)))
-	    ,result))
+	  ,result)
        ,@body)))
 
 (cl:defmacro DOLIST ((var list &optional result) &body forms)

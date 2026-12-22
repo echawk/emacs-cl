@@ -253,23 +253,24 @@
 	    (push (cons s kw:INHERITED) result))))
       result)))
 
+(defun package-iterator-entries (designators types)
+  "The values of each call to an iterator defined by WITH-PACKAGE-ITERATOR."
+  (mappend (lambda (designator)
+	     (let ((package (or (FIND-PACKAGE designator)
+				(ERROR 'PACKAGE-ERROR (kw PACKAGE) designator))))
+	       (mapcar (lambda (entry)
+			 (list T (car entry) (cdr entry) package))
+		       (package-symbols package types))))
+	   (ensure-list designators)))
+
 (cl:defmacro WITH-PACKAGE-ITERATOR ((name packages &rest types) &body body)
-  (with-gensyms (p s)
-    `(LET* ((,p (MAPCAR (FUNCTION FIND-PACKAGE) (ensure-list ,packages)))
-	    (,s (package-symbols (CAR ,p) (QUOTE ,types))))
+  (unless types
+    (ERROR 'PROGRAM-ERROR))
+  (with-gensyms (list)
+    `(LET ((,list (package-iterator-entries ,packages (QUOTE ,types))))
        (MACROLET ((,name ()
-		    (QUOTE
-		      (IF (AND (NULL ,s) (NULL (CDR ,p)))
-			  nil
-			  (PROGN
-			    (WHEN (NULL ,s)
-			      (SETQ ,p (CDR ,p))
-			      (SETQ ,s (package-symbols (CAR ,p)
-							(QUOTE ,types))))
-			    (LET ((cons (POP ,s)))
-			      (cl:values T
-					 (CAR cons) (CDR cons) (CAR ,p))))))))
-	  ,@body))))
+		    (QUOTE (IF (NULL ,list) nil (VALUES-LIST (POP ,list))))))
+	 ,@body))))
 
 (cl:defun UNEXPORT (symbols &OPTIONAL (package-designator *PACKAGE*))
   (let ((package (FIND-PACKAGE package-designator)))
