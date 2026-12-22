@@ -161,7 +161,7 @@
 
 ;;; Expanding the type or calling a predicate may leave more values.
 (defun TYPEP (object type &optional env)
-  (cl:values (typep-1 object type env)))
+  (cl:values (if (typep-1 object type env) 'T nil)))
 
 (defun typep-1 (object type env)
   (setq type (expand-type type env))

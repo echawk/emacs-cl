@@ -651,6 +651,8 @@ error, checks for; or the predicate itself when there's no obvious one."
 		(ERROR 'PROGRAM-ERROR))
     (setting-constant
 		(ERROR 'ERROR))
+    (arith-error
+		(ERROR 'DIVISION-BY-ZERO))
     (error	(ERROR "~A." (cadr args)))
     (t		(ERROR "Error: ~A ~S" error args))))
 

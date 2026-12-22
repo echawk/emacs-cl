@@ -293,9 +293,12 @@ although ERROR's own TYPEP predicate only knows the built-in conditions."
        (cons		'CONS)
        (float		'SINGLE-FLOAT)
        (hash-table	'HASH-TABLE)
-       (integer		(if (minusp object)
-			    'FIXNUM
-			    `(INTEGER 0 ,MOST-POSITIVE-FIXNUM)))
+       (integer
+	(cond
+	  ((< object most-negative-fixnum)	'BIGNUM)
+	  ((< object 0)				'FIXNUM)
+	  ((<= object most-positive-fixnum)	`(INTEGER 0 ,MOST-POSITIVE-FIXNUM))
+	  (t			`(INTEGER ,(1+ MOST-POSITIVE-FIXNUM)))))
        (string		`(SIMPLE-STRING ,(length object)))
        (symbol		(if (eq (SYMBOL-PACKAGE object) *keyword-package*)
 			    'KEYWORD
@@ -303,9 +306,6 @@ although ERROR's own TYPEP predicate only knows the built-in conditions."
        (vector
 	(case (if (> (length object) 0) (aref object 0))
 	  (ARRAY	`(ARRAY T ,(array-dims object)))
-	  (BIGNUM	(if (MINUSP object)
-			    'BIGNUM
-			    `(INTEGER ,(binary+ MOST-POSITIVE-FIXNUM 1))))
 	  (bit-array	`(ARRAY BIT ,(array-dims object)))
 	  (BIT-VECTOR	`(BIT-VECTOR ,(vector-size object)))
 	  (char-array	`(ARRAY CHARACTER ,(array-dims object)))

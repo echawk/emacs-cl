@@ -42,7 +42,7 @@ Mapping from Emacs Lisp object types to Common Lisp object types:
 | cons                 | cons             |
 | float                | single-float     |
 | hash-table           | hash-table       |
-| integer              | fixnum           |
+| integer              | integer          |
 | string               | simple-string    |
 | subr                 | compiled-function |
 | symbol               | symbol           |
@@ -51,7 +51,6 @@ Mapping from Emacs Lisp object types to Common Lisp object types:
 Common Lisp objects represented by Emacs Lisp vectors:
 
 ```
-bignum                  [BIGNUM <n0> <n1> ...]
 ratio                   [RATIO <numerator> <denominator>]
 complex                 [COMPLEX <realpart> <imagpart>]
 character               [CHARACTER <code>]
