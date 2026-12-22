@@ -5,66 +5,59 @@
 
 (IN-PACKAGE "EMACS-CL")
 
-(defun leap-year-p (year)
-  (and (zerop (REM year 4))
-       (or (not (zerop (REM year 100)))
-	   (zerop (REM year 400)))))
+(defconst days-before-1900 693901
+  "Days from March 1st in the year 0 to the start of 1900.")
 
-(defun days-to-month (month year)
-  (+ (ecase month
-       (1	0)
-       (2	31)
-       (3	59)
-       (4	90)
-       (5	120)
-       (6	151)
-       (7	181)
-       (8	212)
-       (9	243)
-       (10	273)
-       (11	304)
-       (12	334))
-     (if (and (leap-year-p year) (> month 2)) 1 0)))
-
-(defun days-to-year (year)
-  (do* ((days 0)
-	(y 1900 (1+ y)))
-       ((EQL y year)
-	days)
-    (incf days (if (leap-year-p y) 366 365))))
-
-(defun DECODE-UNIVERSAL-TIME (universal-time &optional time-zone)
-  (do ((next-year 1900 (1+ next-year))
-       (year 1900 next-year)
-       (next-time universal-time
-		  (binary- next-time
-			   (cl:* 3600 24 (if (leap-year-p next-year) 366 365))))
-       (time universal-time next-time))
-      ((MINUSP next-time)
-       (do ((month 1 (1+ month)))
-	   ((or (eq month 13)
-		(> (* 3600 24 (days-to-month month year)) time))
-	    (decf month)
-	    (decf time (* 3600 24 (days-to-month month year)))
-	    (MULTIPLE-VALUE-BIND (date time) (TRUNCATE time (* 3600 24))
-	      (MULTIPLE-VALUE-BIND (hour time) (TRUNCATE time 3600)
-		(MULTIPLE-VALUE-BIND (minute second) (TRUNCATE time 60)
-		  ;; TODO:
-		  (let (day daylight-p zone)
-		    (cl:values second minute hour (1+ date) month year
-			       day daylight-p zone))))))))))
+(defun decode-days (days)
+  "The date, month and year of a number of DAYS since the start of 1900."
+  ;; Years start in March here, so the leap day comes last.
+  (let* ((days (+ days days-before-1900))
+	 (era (floor days 146097))
+	 (day (mod days 146097))
+	 (year (/ (- (+ day (/ day 36524)) (/ day 1460) (/ day 146096)) 365))
+	 (day (- day (+ (* 365 year) (/ year 4) (- (/ year 100)))))
+	 (month (/ (+ (* 5 day) 2) 153)))
+    (list (1+ (- day (/ (+ (* 153 month) 2) 5)))
+	  (if (< month 10) (+ month 3) (- month 9))
+	  (+ year (* 400 era) (if (< month 10) 0 1)))))
 
 (defun encode-days (date month year)
-  (+ date -1 (days-to-month month year) (days-to-year year)))
+  (let* ((year (if (< month 3) (1- year) year))
+	 (month (mod (+ month 9) 12)))
+    (- (+ (* 365 year) (floor year 4) (- (floor year 100)) (floor year 400)
+	  (/ (+ (* 153 month) 2) 5) date -1)
+       days-before-1900)))
+
+(defun DECODE-UNIVERSAL-TIME (universal-time &optional time-zone)
+  (let ((daylight-p nil)
+	(zone time-zone))
+    (unless time-zone
+      (let* ((unix-time (- universal-time universal-time-offset))
+	     (offset (first (current-time-zone unix-time))))
+	(when (nth 7 (decode-time unix-time))
+	  (setq daylight-p T))
+	(setq zone (cl:/ (- (if daylight-p 3600 0) offset) 3600)
+	      time-zone (cl:/ (- offset) 3600))))
+    (let* ((time (- universal-time (cl:* 3600 time-zone)))
+	   (days (floor time 86400))
+	   (seconds (mod time 86400)))
+      (cl-destructuring-bind (date month year) (decode-days days)
+	(cl:values (% seconds 60) (% (/ seconds 60) 60) (/ seconds 3600)
+		   date month year (mod days 7) daylight-p zone)))))
 
 (defun ENCODE-UNIVERSAL-TIME (second minute hour date month year
 			      &optional time-zone)
-  (let* ((days (encode-days date month year))
-	 (hours (binary+ hour (binary* 24 days)))
-	 (minutes (binary+ minute (binary* 60 hours))))
-    (cl:+ second
-	  (binary* 60 minutes)
-	  (if time-zone (* 3600 time-zone) 0))))
+  (when (< -1 year 100)
+    ;; The year within 50 years of the current one.
+    (let ((now (nth 5 (decode-time))))
+      (setq year (+ year (* 100 (floor (- (+ now 49) year) 100))))))
+  (if time-zone
+      (+ second (* 60 minute) (* 3600 hour) (cl:* 3600 time-zone)
+	 (* 86400 (encode-days date month year)))
+    (+ (time-convert (encode-time (list second minute hour date month year
+					nil -1 nil))
+		     'integer)
+       universal-time-offset)))
 
 ;;; Difference between Unix time and Common Lisp universal time is 70 years.
 (defconst universal-time-offset (ENCODE-UNIVERSAL-TIME 0 0 0 1 1 1970 0))
@@ -239,9 +232,13 @@
 (defvar *traced-functions* nil)
 
 (defun traced-fn (name)
-  `(lambda (&rest args)
-     (PRINT (format ,(format "Trace: %s %%s" name) args) *TRACE-OUTPUT*)
-     (APPLY ,(FDEFINITION name) args)))
+  (apply-partially
+   (lambda (name function &rest args)
+     (FORMAT *TRACE-OUTPUT* "~&Trace: ~S~%" (cons name args))
+     (let ((values (MULTIPLE-VALUE-LIST (APPLY function args))))
+       (FORMAT *TRACE-OUTPUT* "~&Trace: ~S returned~{ ~S~}~%" name values)
+       (VALUES-LIST values)))
+   name (FDEFINITION name)))
 
 (defun trace-fn (name)
   (unless (assoc name *traced-functions*)
@@ -250,7 +247,7 @@
 
 (cl:defmacro TRACE (&rest names)
   (if (null names)
-      `(QUOTE ,(mapcar #'car *traced-functions*))
+      '(MAPCAR (FUNCTION CAR) *traced-functions*)
       `(DOLIST (name (QUOTE ,names))
 	 (trace-fn name))))
       
@@ -309,55 +306,40 @@
   (disassemble fn)
   nil)
 
+(defvar *documentation* (make-hash-table :test 'eq :weakness 'key)
+  "Maps objects to property lists of documentation types and strings.")
+
+(defun set-documentation (object type string)
+  (puthash object (plist-put (gethash object *documentation*) type string)
+	   *documentation*)
+  string)
+
 (cl:defun DOCUMENTATION (object type)
   (cond
-   ((INTERPRETED-FUNCTION-P object) (interp-fn-doc object))
-   ((COMPILED-FUNCTION-P object) (documentation object t))))
+    ((plist-get (gethash object *documentation*) type))
+    ((and (eq type 'FUNCTION) (or (symbolp object) (setf-name-p object)))
+     (when (FBOUNDP object)
+       (let ((function (or (FDEFINITION object)
+			   (when (symbolp object) (MACRO-FUNCTION object)))))
+	 (when function
+	   (DOCUMENTATION function 'FUNCTION)))))
+    ((INTERPRETED-FUNCTION-P object)
+     (interp-fn-doc object))
+    ((COMPILED-FUNCTION-P object)
+     (documentation object t))))
 
-(set-fun '(SETF DOCUMENTATION) (lambda (value object type) value))
+(set-fun '(SETF DOCUMENTATION)
+	 (lambda (value object type) (set-documentation object type value)))
 
 (cl:defun ROOM (&OPTIONAL (x (kw DEFAULT)))
-  (let* ((info (garbage-collect))
-         (foo '("conses" "symbols" "misc" "string chars"
-                "vector slots" "floats" "intervals" "strings"))
-         (cons-info (first info))
-         (sym-info (second info))
-         (misc-info (third info))
-         (used-string-chars (fourth info))
-         (used-vector-slots (fifth info))
-         (float-info (sixth info))
-         (interval-info (seventh info))
-         (string-info (eighth info)))
-    (cond
-      ((eq x nil))
-      ((eq x (kw DEFAULT))
-       (do ((i info (cdr i))
-            (j foo (cdr j)))
-           ((null i) nil)
-         (PRINC (format "\nUsed %-13s:  " (car j)))
-         (cond
-           ((null (car i)))
-           ((atom (car i))
-            (PRINC (format "%7d." (car i))))
-           (t
-            (PRINC (format "%7d, free %-10s: %7d"
-                           (caar i) (car j) (cdar i)))))))
-      ((eq x 'T)
-       (ROOM)
-       (PRINC "\nConsed so far:")
-       (PRINC (format "\n%d conses," cons-cells-consed))
-       (PRINC (format "\n%d floats," floats-consed))
-       (PRINC (format "\n%d vector cells," vector-cells-consed))
-       (PRINC (format "\n%d symbols," symbols-consed))
-       (PRINC (format "\n%d string chars," string-chars-consed))
-       (PRINC (format "\n%d misc objects," misc-objects-consed))
-       (PRINC (format "\n%d intervals" intervals-consed))
-       (if (boundp 'strings-consed)
-	   ;; Use symbol-value to shut up compiler warnings.
-	   (PRINC (format "\n%d strings." (symbol-value 'strings-consed)))
-	   (PRINC ".")))
-      (t
-       (type-error x `(OR BOOLEAN (EQL ,(kw DEFAULT))))))))
+  (unless (memq x (list nil T (kw DEFAULT)))
+    (type-error x `(MEMBER nil T ,(kw DEFAULT))))
+  (let ((info (garbage-collect)))
+    (dolist (entry (if x info (list (first info))))
+      (cl-destructuring-bind (name size used &optional free) entry
+	(FORMAT T "~&~A: ~D used~@[, ~D free~], ~D bytes each~%"
+		(symbol-name name) used free size))))
+  nil)
 
 (defun ED (&optional x)
   (cond
@@ -371,7 +353,8 @@
      (type-error x '(OR NULL PATHNAME STRING SYMBOL
 		        (CONS (EQ SETF) (CONS SYMBOL NULL)))))))
 
-;;; TODO: Function INSPECT
+(cl:defun INSPECT (object)
+  (DESCRIBE object))
 
 ;;; TODO: Function DRIBBLE
 
