@@ -51,7 +51,7 @@
   (let ((pass t))
     (format t "~&Test ~A: " name)
     (write-string "                                        " nil
-		  :start (length name))
+		  :start (min 40 (length name)))
     (let ((actual (ignore-errors (eval form))))
       (if (deftest-equal actual result)
 	  (incf *pass*)
@@ -162,6 +162,100 @@
       (write-string "again" output)
       (list first empty (get-output-stream-string output))))
   ("héλ" "" "again"))
+
+(deftest "opening files honors :if-exists, :if-does-not-exist and aborts"
+  (let ((file "temporary.dat"))
+    (flet ((contents ()
+             (with-open-file (s file) (read-line s nil :empty)))
+           (file-error-p (function)
+             (handler-case (progn (funcall function) nil)
+               (file-error () t))))
+      (when (probe-file file) (delete-file file))
+      (unwind-protect
+           (list (file-error-p (lambda () (open file)))
+                 (open file :direction :probe)
+                 (block nil
+                   (with-open-file (s file :direction :output)
+                     (write-string "lost" s)
+                     (return (not (null (probe-file file))))))
+                 (probe-file file)
+                 (with-open-file (s file :direction :output)
+                   (write-string "abcdef" s)
+                   (file-position s))
+                 (file-error-p (lambda () (open file :direction :output)))
+                 (open file :direction :output :if-exists nil)
+                 (with-open-file (s file :direction :output :if-exists :append)
+                   (write-string "gh" s)
+                   (contents))
+                 (with-open-file (s file :direction :io :if-exists :overwrite)
+                   (list (read-char s) (write-char #\X s) (read-char s)
+                         (file-position s 0) (read-line s) (file-length s)))
+                 (block nil
+                   (with-open-file (s file :direction :output
+                                           :if-exists :supersede)
+                     (return (contents))))
+                 (contents))
+        (when (probe-file file) (delete-file file)))))
+  (#t nil #t nil 6 #t nil "abcdef" (#\a #\X #\c #t "aXcdefgh" 8)
+   "aXcdefgh" "aXcdefgh"))
+
+(deftest "binary files keep integers of any width"
+  (let ((file "temporary.dat"))
+    (unwind-protect
+         (mapcar (lambda (type)
+                   (with-open-file (s file :direction :output :element-type type
+                                           :if-exists :supersede)
+                     (write-byte 1 s)
+                     (write-sequence '(7 0) s)
+                     (unless (subtypep type 'unsigned-byte)
+                       (write-byte -5 s)))
+                   (with-open-file (s file :element-type type)
+                     (let ((v (make-array 4 :initial-element nil)))
+                       (list (file-length s)
+                             (read-sequence v s)
+                             v
+                             (progn (file-position s 1) (read-byte s))
+                             (file-position s)))))
+                 '((unsigned-byte 8) (signed-byte 16) (integer -5 100000)
+                   (unsigned-byte 70)))
+      (when (probe-file file) (delete-file file))))
+  ((3 3 #(1 7 0 nil) 7 2) (4 4 #(1 7 0 -5) 7 2) (4 4 #(1 7 0 -5) 7 2)
+   (3 3 #(1 7 0 nil) 7 2)))
+
+(deftest "composite streams use the streams they're made of"
+  (let ((out (make-string-output-stream)))
+    (list (with-input-from-string (*standard-input* "ab")
+            (let ((in (make-synonym-stream '*standard-input*)))
+              (list (read-char in) (peek-char nil in) (read-char)
+                    (read-char in nil :eof))))
+          (let ((echo (make-echo-stream (make-string-input-stream "xyz") out)))
+            (list (peek-char nil echo) (get-output-stream-string out)
+                  (read-char echo) (unread-char #\x echo) (read-line echo)
+                  (get-output-stream-string out)))
+          (let ((s (make-concatenated-stream (make-string-input-stream "ab")
+                                             (make-string-input-stream "c"))))
+            (list (read-line s) (listen s)))
+          (let ((s (make-two-way-stream (make-string-input-stream "q") out)))
+            (write-line "w" s)
+            (list (fresh-line s) (read-char s) (get-output-stream-string out)))
+          (handler-case (read-char (make-string-output-stream))
+            (type-error () :type-error))
+          (let ((s (make-string-input-stream "a")))
+            (close s)
+            (handler-case (read-char s)
+              (stream-error () :stream-error)))))
+  ((#\a #\b #\b :eof) (#\x "" #\x nil "xyz" "xyz") ("abc" nil)
+   (nil #\q "w
+") :type-error :stream-error))
+
+(deftest "strings made with a size hold characters above 127"
+  (let ((string (make-string 2 :initial-element #\a))
+        (vector (make-array 2 :element-type 'character :fill-pointer 0)))
+    (setf (char string 1) (code-char 233))
+    (vector-push #\a vector)
+    (vector-push (code-char 233) vector)
+    (list (equal string vector) (equal string (coerce vector 'simple-string))))
+  (#t #t))
 
 (deftest "standard cons functions use Constrictor after bootstrap"
   (list (eq #'cl:copy-tree #'constrictor:copy-tree)
@@ -845,7 +939,8 @@
 
 (deftest "compile-file"
   (progn
-    (with-open-file (f "temporary.lisp" :direction :output)
+    (with-open-file (f "temporary.lisp" :direction :output
+                                     :if-exists :supersede)
       (format f "(defun foo () #*11111111111010110101)~@
                  (defvar *bar* '#1=(1 . 1))~@
 		 (defun bar () (let ((*bar* t)) (foo)))~@
@@ -898,7 +993,8 @@
 
 (defun values-in-all-modes (form)
   "The values of FORM, if the interpreter, COMPILE and COMPILE-FILE agree."
-  (with-open-file (f "temporary.lisp" :direction :output)
+  (with-open-file (f "temporary.lisp" :direction :output
+                                     :if-exists :supersede)
     (format f "(defun form-in-file () ~S)" form))
   (let* ((*error-output* (make-broadcast-stream))
          (file (compile-file "temporary.lisp"))
@@ -1138,7 +1234,8 @@
   (list (load-time-value (list 1 2 3))
 	(progn
 	  (fmakunbound '*value*)
-	  (with-open-file (f "temporary.lisp" :direction :output)
+	  (with-open-file (f "temporary.lisp" :direction :output
+                                     :if-exists :supersede)
 	    (format f "(defparameter *value* (list 1 2 3))~@
                        (defparameter *load-time-value*~@
 				     (load-time-value *value*))"))

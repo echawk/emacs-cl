@@ -243,4 +243,5 @@ ORDER bound to the parts of what `string-order' returns."
     (cl:defun MAKE-STRING (size &KEY INITIAL-ELEMENT ELEMENT-TYPE)
       (make-string size (or INITIAL-ELEMENT ?\000)))
     (cl:defun MAKE-STRING (size &KEY INITIAL-ELEMENT ELEMENT-TYPE)
-      (make-string size (if INITIAL-ELEMENT (CHAR-CODE INITIAL-ELEMENT) 0))))
+      (make-string size (if INITIAL-ELEMENT (CHAR-CODE INITIAL-ELEMENT) 0)
+		   t)))
