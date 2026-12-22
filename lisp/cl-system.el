@@ -7,15 +7,19 @@
 
 ;;; COMPILE-FILE is defined in cl-compile.el.
 
-(defun compiled-file (filename)
-  (let ((type (if emacs-cl-native-compiler "eln" "elc")))
-    (MERGE-PATHNAMES (MAKE-PATHNAME (kw TYPE) type) filename)))
+;;; The type and name come from INPUT-FILE.  A relative OUTPUT-FILE isn't
+;;; relative to it.
+(cl:defun COMPILE-FILE-PATHNAME (input-file &KEY OUTPUT-FILE &ALLOW-OTHER-KEYS)
+  (let ((output (MAKE-PATHNAME (kw TYPE) (if emacs-cl-native-compiler
+					     "eln" "elc")
+			       (kw DEFAULTS) (MERGE-PATHNAMES input-file))))
+    (if OUTPUT-FILE
+	(MERGE-PATHNAMES (MERGE-PATHNAMES OUTPUT-FILE) output)
+	output)))
 
-(cl:defun COMPILE-FILE-PATHNAME (input-file
-				 &KEY (OUTPUT-FILE (compiled-file input-file))
-				 &ALLOW-OTHER-KEYS)
-  (let* ((input (MERGE-PATHNAMES input-file)))
-    (MERGE-PATHNAMES OUTPUT-FILE input)))
+(defun existing-file (pathname)
+  (or (PROBE-FILE pathname)
+      (ERROR 'FILE-ERROR (kw PATHNAME) pathname)))
 
 (defun compiled-file-format (pathname)
   "Recognize compiled files even when OUTPUT-FILE gave them another suffix."
@@ -50,61 +54,72 @@
 	     (UNREAD-CHAR c2 stream))
 	   (UNREAD-CHAR c1 stream)))))))
 
+(defun load-source (stream print)
+  (let ((eof (gensym))
+	form)
+    (while (not (eq (setq form (READ stream nil eof)) eof))
+      (let ((values (MULTIPLE-VALUE-LIST (EVAL form))))
+	(when print
+	  (FORMAT T "~&~{~S~^~%~}~%" values))))))
+
 (cl:defun LOAD (file &KEY (VERBOSE *LOAD-VERBOSE*)
 		     	  (PRINT *LOAD-PRINT*)
 		     	  (IF-DOES-NOT-EXIST T)
 		     	  (EXTERNAL-FORMAT (kw DEFAULT)))
   (let* ((*PACKAGE* *PACKAGE*)
 	 (*READTABLE* *READTABLE*)
-	 (*LOAD-PATHNAME* (MERGE-PATHNAMES file))
-	 (*LOAD-TRUENAME* (TRUENAME *LOAD-PATHNAME*)))
-    (cond
-      ((STREAMP file)
-       (let ((eof (gensym)))
-	 (do ((form (READ file nil eof) (READ file nil eof)))
-	     ((eq form eof)
-	      (cl:values T))
-	   (let ((val (EVAL form)))
-	     (when PRINT
-	       (PRINT val))))))
-      ((or (STRINGP file) (PATHNAMEP file))
-       (when VERBOSE
-	 (FORMAT T "~&;Loading ~A" (NAMESTRING *LOAD-PATHNAME*)))
-       (pcase (compiled-file-format *LOAD-PATHNAME*)
-         ('byte (load (NAMESTRING (physical-pathname *LOAD-PATHNAME*)) nil nil t))
-         ('native
-          (unless (fboundp 'native-elisp-load)
-            (error "Cannot load native code with this Emacs"))
-          (let ((load-file-name (NAMESTRING (physical-pathname *LOAD-PATHNAME*)))
-                (load-in-progress t))
-            (native-elisp-load load-file-name)))
-         (_ (WITH-OPEN-FILE (stream *LOAD-PATHNAME*)
-              (skip-shebang-line stream)
-              (LOAD stream (kw PRINT) PRINT))))
-       (cl:values T))
-      (t
-       (type-error file '(OR PATHNAME STRING STREAM))))))
+	 (stream (when (STREAMP file) file))
+	 (pathname (unless (and stream (not (TYPEP stream 'FILE-STREAM)))
+		     (MERGE-PATHNAMES file)))
+	 (truename (when pathname
+		     (if (or stream IF-DOES-NOT-EXIST)
+			 (existing-file pathname)
+		       (PROBE-FILE pathname))))
+	 (*LOAD-PATHNAME* pathname)
+	 (*LOAD-TRUENAME* truename))
+    (when (or truename stream)
+      (when VERBOSE
+	(FORMAT T "~&; Loading ~A~%" (if pathname (NAMESTRING pathname) stream)))
+      (let ((filename (when truename (NAMESTRING truename))))
+	(cond
+	  (stream
+	   (load-source stream PRINT))
+	  (t
+	   (pcase (compiled-file-format truename)
+	     ('byte
+	      (load filename nil nil t))
+	     ('native
+	      (unless (fboundp 'native-elisp-load)
+		(error "Cannot load native code with this Emacs"))
+	      (let ((load-file-name filename)
+		    (load-in-progress t))
+		(native-elisp-load filename)))
+	     (_
+	      (WITH-OPEN-FILE (stream truename)
+		(skip-shebang-line stream)
+		(load-source stream PRINT)))))))
+      (cl:values T))))
 
 (DEFVAR *compilation-unit* nil)
 (DEFVAR *deferred-compilation-actions* nil)
 
+(defun finish-compilation-unit (override)
+  (when (or override (not *compilation-unit*))
+    (let ((actions (nreverse *deferred-compilation-actions*)))
+      (setq *deferred-compilation-actions* nil)
+      (dolist (fn actions)
+	(FUNCALL fn)))))
+
 (cl:defmacro WITH-COMPILATION-UNIT ((&rest options) &body body)
-  `(PROGN
-     (LET ((*compilation-unit* T))
-       ,@body)
-     (WHEN (OR ,(GETF options (kw OVERRIDE)) (NOT *compilation-unit*))
-       (DOLIST (fn (NREVERSE *deferred-compilation-actions*))
-	 (FUNCALL fn))
-       (SETQ *deferred-compilation-actions* nil))))
+  `(MULTIPLE-VALUE-PROG1
+       (LET ((*compilation-unit* T))
+	 ,@body)
+     (finish-compilation-unit ,(GETF options (kw OVERRIDE)))))
 
 (defmacro* WITH-COMPILATION-UNIT ((&key OVERRIDE) &body body)
-  `(progn
-     (let ((*compilation-unit* T))
-       ,@body)
-     (when (or ,OVERRIDE (not *compilation-unit*))
-       (dolist (fn (nreverse *deferred-compilation-actions*))
-	 (FUNCALL fn))
-       (setq *deferred-compilation-actions* nil))))
+  `(prog1 (let ((*compilation-unit* T))
+	    ,@body)
+     (finish-compilation-unit ,OVERRIDE)))
 
 (DEFVAR *FEATURES* (list ;; TODO: (kw ANSI-CL)
 			 (kw EMACS-CL)
@@ -155,4 +170,6 @@
            (LOAD file)))
         ((string= (upcase (el-string string)) "ASDF")
          (unless (find "ASDF" *MODULES* :test #'STRING=)
-           (emacs-cl-require-asdf)))))))
+           (emacs-cl-require-asdf)))
+	(t
+	 (ERROR "Don't know how to find the module ~A." string))))))
