@@ -1911,6 +1911,21 @@
   ("0.0" "-0.0" "1.5" "0.001" "1.0e-4" "1.5e-5" "1000000.0" "9999999.0"
    "1.0e7" "1.234567895e8" "1.0e22"))
 
+(deftest "~G and ~$ follow the magnitude of the number"
+  (list (mapcar (lambda (x) (format nil "~G|~10,3G" x x)) '(1234.5 -2.5 1e10 1e-5))
+        (mapcar (lambda (x) (format nil "~$|~1$" x x)) '(0.001 0.04 0.0 1.005 -12.5)))
+  (("1234.5    |  1.235e+3" "-2.5    | -2.50    " "1.0000000e+10| 1.000e+10"
+    "1.0e-5|  1.000e-5")
+   ("0.00|0.0" "0.04|0.0" "0.00|0.0" "1.00|1.0" "-12.50|-12.5")))
+
+(deftest "simple reader and package errors are simple conditions"
+  (list (handler-case (read-from-string ")")
+          (reader-error (c) (list (typep c 'simple-condition)
+                                  (plusp (length (princ-to-string c))))))
+        (handler-case (intern "X" "NO-SUCH-PACKAGE")
+          (package-error (c) (plusp (length (princ-to-string c))))))
+  ((#t #t) #t))
+
 (deftest "*PRINT-LEVEL* and *PRINT-LENGTH* limit lists and arrays"
   (list (write-to-string '(1 (2 (3)) #(1 (2)) #2a((1 2) (3 4))) :level 2)
         (write-to-string '(1 2 3 4 #(1 2 3 4)) :length 3)

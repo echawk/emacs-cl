@@ -26,6 +26,66 @@
           client coerced-value
           (quaviver:float-triple client 10 coerced-value)))))
 
+;;; Upstream takes the exponent of the integer significand for the N by which
+;;; section 22.3.3.3 chooses between fixed and exponential notation, so ~G
+;;; printed 1234.5 as 1.234500e+3.
+(defun %format-general-float
+    (client colon-p at-sign-p w d e k overflowchar padchar exponentchar value significand
+     exponent sign)
+  (let* ((digit-count (quaviver.math:count-digits 10 significand))
+         (n (if (zerop significand) 0 (+ digit-count exponent)))
+         (d (or d (max digit-count (min n 7))))
+         (ee (if e (+ e 2) 4))
+         (ww (if w (- w ee) nil))
+         (dd (- d n)))
+    (cond ((<= 0 dd d)
+           (let ((char (if (%format-fixed-format-float client colon-p at-sign-p ww dd 0
+                                                       overflowchar padchar value significand
+                                                       exponent sign)
+                           overflowchar
+                           #\space)))
+             (dotimes (i ee) (write-char char *format-output*))))
+          (t
+           (%format-exponential-float client colon-p at-sign-p w d e k overflowchar padchar
+                                      exponentchar value significand exponent sign)))))
+
+;;; Upstream loses a digit when an amount rounds to zero: 0.001 was 0.0.
+(defun %format-monetary-float
+    (client colon-p at-sign-p d n w padchar value significand exponent sign)
+  (let* ((sign-char (cond ((minusp sign) #\-)
+                          ((and at-sign-p (plusp sign)) #\+)))
+         (digit-count (quaviver.math:count-digits 10 significand))
+         (fractional-position (if (zerop significand) 1 (+ digit-count exponent)))
+         (leading-zeros 0)
+         (my-significand significand))
+    (flet ((compute-width ()
+             (+ (if sign-char 2 1)
+                leading-zeros
+                digit-count)))
+      (multiple-value-setq (my-significand digit-count fractional-position)
+        (trim-fractional client value my-significand exponent sign digit-count fractional-position d))
+      (when (zerop my-significand)
+        (setf fractional-position (- d)))
+      (setf leading-zeros (max 0 (- n (max 0 fractional-position))))
+      (cond ((> (compute-width) (if w (max w 100) 100))
+             (%format-exponential-float client value significand exponent sign
+                                        colon-p at-sign-p w (+ d n -1) nil 1
+                                        #\Space padchar nil))
+            (t
+             (when (and colon-p sign-char)
+               (write-char sign-char *format-output*))
+             (when w
+               (loop repeat (max 0 (- w (compute-width)))
+                     do (write-char padchar *format-output*)))
+             (when (and (not colon-p) sign-char)
+               (write-char sign-char *format-output*))
+             (quaviver:write-digits 10 my-significand *format-output*
+                                    :leading-zeros leading-zeros
+                                    :fractional-position (if (zerop my-significand)
+                                                             (1+ fractional-position)
+                                                             fractional-position)
+                                    :fractional-marker #\.))))))
+
 (cl:in-package #:emacs-cl-printing)
 
 (defclass client

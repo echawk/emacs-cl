@@ -499,18 +499,6 @@
 	       (or (structure-instance-p object 'PARSE-ERROR)
 		   (structure-instance-p object 'READER-ERROR))))
 
-;;; A structure includes one other, so these types enumerate the conditions
-;;; that have them as a second parent.
-(ensure-type 'SIMPLE-CONDITION
-	     (lambda (object _env)
-	       (some (lambda (name) (structure-instance-p object name))
-		     '(SIMPLE-ERROR SIMPLE-WARNING SIMPLE-TYPE-ERROR
-		       SIMPLE-CONDITION))))
-(ensure-type 'PARSE-ERROR
-	     (lambda (object _env)
-	       (or (structure-instance-p object 'PARSE-ERROR)
-		   (structure-instance-p object 'READER-ERROR))))
-
 (DEFINE-CONDITION FILE-ERROR (ERROR) (PATHNAME))
 
 (DEFINE-CONDITION ARITHMETIC-ERROR (ERROR) (OPERATION OPERANDS))
