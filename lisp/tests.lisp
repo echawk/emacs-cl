@@ -1411,6 +1411,11 @@
    "one thousand two hundred thirty-four twenty-first MCMXCIX"
    "a        b|    a     |abc|Abc Def" "a    b   c"))
 
+(deftest "FORMAT prints characters by name and in reader syntax"
+  (format nil "~C~:C~:C~:C|~@C~@C|~:@C" #\a #\b #\Space #\Newline #\a #\Newline
+          #\Space)
+  "abSpaceNewline|#\\a#\\Newline|Space")
+
 (deftest "FORMATTER returns the arguments it does not use"
   (let ((rest nil))
     (list (with-output-to-string (s)

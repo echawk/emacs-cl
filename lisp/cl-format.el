@@ -120,7 +120,7 @@
   ;; The number of parameters, and the modifiers handled here.
   '((?A 4 ":@") (?S 4 ":@") (?W 0 ":@")
     (?D 4 ":@") (?B 4 ":@") (?O 4 ":@") (?X 4 ":@") (?R 5 ":@")
-    (?C 0 "") (?% 1 "") (?& 1 "") (?| 1 "") (?~ 1 "") (?\n 0 ":@")
+    (?C 0 ":@") (?% 1 "") (?& 1 "") (?| 1 "") (?~ 1 "") (?\n 0 ":@")
     (?P 0 ":@") (?* 1 ":@") (?? 0 "@") (?^ 3 ":")
     (?{ 1 ":@") (?} 0 ":") (?\[ 1 ":@") (?\; 0 ":") (?\] 0 "")))
 
@@ -167,6 +167,8 @@
 		(> (length parameters) (cl-second entry))
 		(and colonp (not (find ?: (cl-third entry))))
 		(and atp (not (find ?@ (cl-third entry))))
+		;; ~:@C can describe a key sequence.
+		(and (eq char ?C) colonp atp)
 		;; Without a radix, ~R prints words.
 		(and (eq char ?R) (not (integerp (car parameters)))))
 	(format-needs-library)))
@@ -279,7 +281,16 @@
        (let ((arg (next-format-argument)))
 	 (unless (CHARACTERP arg)
 	   (type-error arg 'CHARACTER))
-	 (WRITE-CHAR arg stream)))
+	 (cond
+	   (atp
+	    (let ((*PRINT-ESCAPE* T))
+	      (PRINT-OBJECT arg stream)))
+	   ((and colonp
+		 (or (ch= arg 32) (not (GRAPHIC-CHAR-P arg)))
+		 (CHAR-NAME arg))
+	    (WRITE-STRING (CHAR-NAME arg) stream))
+	   (t
+	    (WRITE-CHAR arg stream)))))
       (?%
        (dotimes (_ (or n 1))
 	 (TERPRI stream)))
