@@ -668,8 +668,14 @@ known as a CL condition."
       ((void-function invalid-function)
        (list 'UNDEFINED-FUNCTION (kw NAME) (first args)))
       ((wrong-type-argument)
-       (list 'TYPE-ERROR (kw DATUM) (second args)
-	     (kw EXPECTED-TYPE) (elisp-predicate-type (first args))))
+       (let ((datum (second args)))
+	 ;; The host complains about a whole dotted list, not its end.
+	 (when (and (eq (first args) 'listp) (consp datum))
+	   (setq datum (or (cdr (last datum)) datum)))
+	 (list 'TYPE-ERROR (kw DATUM) datum
+	       (kw EXPECTED-TYPE) (elisp-predicate-type (first args)))))
+      ((circular-list)
+       (list 'TYPE-ERROR (kw DATUM) (first args) (kw EXPECTED-TYPE) 'LIST))
       ((args-out-of-range)
        ;; Usually an array and an index into it.
        (list 'TYPE-ERROR (kw DATUM) (or (second args) (first args))
