@@ -83,8 +83,8 @@
     ((symbolp datum)
      (apply #'MAKE-CONDITION datum args))
     ((STRINGP datum)
-     ;; TODO: (kw FORMAT-CONTROL) and (kw FORMAT-ARGUMENTS)
-     (MAKE-CONDITION default-type (kw format) datum (kw args) args))
+     (MAKE-CONDITION default-type (kw FORMAT-CONTROL) datum
+				  (kw FORMAT-ARGUMENTS) args))
     (t
      (ERROR "Invalid condition designator: ~S ~S."))))
 
@@ -118,7 +118,7 @@
 	      (GO ,loop)))))))
 
 ;; TODO: inherit from SIMPLE-CONDITION
-(DEFINE-CONDITION SIMPLE-ERROR (ERROR) (format args))
+(DEFINE-CONDITION SIMPLE-ERROR (ERROR) (FORMAT-CONTROL FORMAT-ARGUMENTS))
 
 (defun INVALID-METHOD-ERROR (method format &rest args)
   (apply #'ERROR format args))
@@ -141,23 +141,40 @@
 	      (FUNCALL (cadr handler) condition))))))
     nil))
 
-(DEFINE-CONDITION SIMPLE-CONDITION (CONDITION) (format args))
+(DEFINE-CONDITION SIMPLE-CONDITION (CONDITION) (FORMAT-CONTROL FORMAT-ARGUMENTS))
+
+;; The other simple conditions don't inherit from SIMPLE-CONDITION, but its
+;; accessors apply to them.
+(let ((control (symbol-function 'SIMPLE-CONDITION-FORMAT-CONTROL))
+      (arguments (symbol-function 'SIMPLE-CONDITION-FORMAT-ARGUMENTS)))
+  (fset 'simple-condition-control control)
+  (fset 'simple-condition-arguments arguments))
 
 (defun SIMPLE-CONDITION-FORMAT-CONTROL (condition)
   (cond
-    ((TYPEP condition 'SIMPLE-CONDITION)  (SIMPLE-CONDITION-format condition))
-    ((TYPEP condition 'SIMPLE-ERROR)      (SIMPLE-ERROR-format condition))
-    ((TYPEP condition 'SIMPLE-WARNING)    (SIMPLE-WARNING-format condition))
-    ((TYPEP condition 'SIMPLE-TYPE-ERROR) (SIMPLE-TYPE-ERROR-format condition))
-    (t					  (error "this sucks"))))
+    ((TYPEP condition 'SIMPLE-ERROR)
+     (SIMPLE-ERROR-FORMAT-CONTROL condition))
+    ((TYPEP condition 'SIMPLE-WARNING)
+     (SIMPLE-WARNING-FORMAT-CONTROL condition))
+    ((TYPEP condition 'SIMPLE-TYPE-ERROR)
+     (SIMPLE-TYPE-ERROR-FORMAT-CONTROL condition))
+    ((TYPEP condition 'SIMPLE-CONDITION)
+     (simple-condition-control condition))
+    (t
+     (type-error condition 'SIMPLE-CONDITION))))
 
 (defun SIMPLE-CONDITION-FORMAT-ARGUMENTS (condition)
   (cond
-    ((TYPEP condition 'SIMPLE-CONDITION)  (SIMPLE-CONDITION-args condition))
-    ((TYPEP condition 'SIMPLE-ERROR)      (SIMPLE-ERROR-args condition))
-    ((TYPEP condition 'SIMPLE-WARNING)    (SIMPLE-WARNING-args condition))
-    ((TYPEP condition 'SIMPLE-TYPE-ERROR) (SIMPLE-TYPE-ERROR-args condition))
-    (t					  (error "this sucks"))))
+    ((TYPEP condition 'SIMPLE-ERROR)
+     (SIMPLE-ERROR-FORMAT-ARGUMENTS condition))
+    ((TYPEP condition 'SIMPLE-WARNING)
+     (SIMPLE-WARNING-FORMAT-ARGUMENTS condition))
+    ((TYPEP condition 'SIMPLE-TYPE-ERROR)
+     (SIMPLE-TYPE-ERROR-FORMAT-ARGUMENTS condition))
+    ((TYPEP condition 'SIMPLE-CONDITION)
+     (simple-condition-arguments condition))
+    (t
+     (type-error condition 'SIMPLE-CONDITION))))
 
 (defun* WARN (datum &rest args)
   (let ((condition (condition datum args 'SIMPLE-WARNING)))
@@ -173,7 +190,7 @@
     nil))
 
 ;; TODO: inherit from SIMPLE-CONDITION
-(DEFINE-CONDITION SIMPLE-WARNING (WARNING) (format args))
+(DEFINE-CONDITION SIMPLE-WARNING (WARNING) (FORMAT-CONTROL FORMAT-ARGUMENTS))
 
 (defun INVOKE-DEBUGGER (condition)
   (let* ((hook *DEBUGGER-HOOK*)
@@ -185,8 +202,8 @@
     (FORMAT T "~&~%Debugger invoked on condition ~A" condition)
     (when (eq (TYPE-OF condition) 'SIMPLE-ERROR)
       (FORMAT T ":~%  ")
-      (apply #'FORMAT T (SIMPLE-ERROR-format condition)
-	     (SIMPLE-ERROR-args condition)))
+      (apply #'FORMAT T (SIMPLE-ERROR-FORMAT-CONTROL condition)
+	     (SIMPLE-ERROR-FORMAT-ARGUMENTS condition)))
     (FORMAT T "~&Available restarts:")
     (do ((restarts (COMPUTE-RESTARTS) (cdr restarts))
 	 (i 0 (1+ i)))
@@ -451,7 +468,7 @@
 
 (DEFINE-CONDITION TYPE-ERROR (ERROR) (DATUM EXPECTED-TYPE))
 ;; TODO: inherit from SIMPLE-CONDITION
-(DEFINE-CONDITION SIMPLE-TYPE-ERROR (TYPE-ERROR) (format args))
+(DEFINE-CONDITION SIMPLE-TYPE-ERROR (TYPE-ERROR) (FORMAT-CONTROL FORMAT-ARGUMENTS))
 
 (DEFINE-CONDITION UNBOUND-VARIABLE (CELL-ERROR) ())
 (DEFINE-CONDITION UNDEFINED-FUNCTION (CELL-ERROR) ())

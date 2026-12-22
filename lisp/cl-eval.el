@@ -670,6 +670,13 @@ known as a CL condition."
       ((wrong-type-argument)
        (list 'TYPE-ERROR (kw DATUM) (second args)
 	     (kw EXPECTED-TYPE) (elisp-predicate-type (first args))))
+      ((args-out-of-range)
+       ;; Usually an array and an index into it.
+       (list 'TYPE-ERROR (kw DATUM) (or (second args) (first args))
+	     (kw EXPECTED-TYPE)
+	     (if (arrayp (first args))
+		 (list 'INTEGER 0 (list (length (first args))))
+		 'INTEGER)))
       ((no-catch)
        '(CONTROL-ERROR))
       ((wrong-number-of-arguments)

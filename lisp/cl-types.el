@@ -27,8 +27,8 @@
      object)
     ((null type)
      (ERROR 'SIMPLE-TYPE-ERROR
-	    (kw format) "~S can't be coerced to type ~S."
-	    (kw args) (list object type)))
+	    (kw FORMAT-CONTROL) "~S can't be coerced to type ~S."
+	    (kw FORMAT-ARGUMENTS) (list object type)))
     ;; Handle the common types before those that need SUBTYPEP, which is slow.
     ((and (memq type '(FLOAT SHORT-FLOAT SINGLE-FLOAT DOUBLE-FLOAT LONG-FLOAT))
 	  (REALP object))
@@ -66,8 +66,8 @@
 	 (FDEFINITION object)))
     (t
      (ERROR 'SIMPLE-TYPE-ERROR
-	    (kw format) "~S can't be coerced to type ~S."
-	    (kw args) (list object type)))))
+	    (kw FORMAT-CONTROL) "~S can't be coerced to type ~S."
+	    (kw FORMAT-ARGUMENTS) (list object type)))))
 
 (defvar *deftype-expanders* (make-hash-table))
 
