@@ -1400,7 +1400,7 @@
 (deftest "exact complex arithmetic"
   (list (* #c(0 1) #c(0 1)) (/ #c(1 2) #c(3 4)) (expt #c(1 1) -2)
         (expt #c(1 1) 0) (- #c(1 1) #c(0 1)) (conjugate 2) (phase 2))
-  (-1 #c(11/25 2/25) #c(0 -1/2) 1 1 2 0))
+  (-1 #c(11/25 2/25) #c(0 -1/2) 1 1 2 0.0))
 
 (deftest "elementary functions of complex numbers"
   (flet ((near (x y) (< (abs (- x y)) 1d-14)))

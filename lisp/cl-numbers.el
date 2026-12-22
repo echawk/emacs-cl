@@ -897,7 +897,7 @@ as A and B."
     ((MINUSP num)
      PI)
     (t
-     (if (floatp num) 0.0 0))))
+     0.0)))
 
 (defun REALPART (num)
   (cond
@@ -1071,7 +1071,9 @@ fractions N1/D1 and N2/D2."
 (DEFCONSTANT BOOLE-XOR		16)
 
 (defun BOOLE (op integer1 integer2)
-  (ecase op
+  (check-integer integer1)
+  (check-integer integer2)
+  (case op
     (1	integer1)
     (2	integer2)
     (3	(LOGAND integer1 integer2))
@@ -1087,7 +1089,8 @@ fractions N1/D1 and N2/D2."
     (13	(LOGORC1 integer1 integer2))
     (14	(LOGORC2 integer1 integer2))
     (15	-1)
-    (16	(LOGXOR integer1 integer2))))
+    (16	(LOGXOR integer1 integer2))
+    (t	(type-error op '(INTEGER 1 16)))))
 
 (defun LOGNOT (num)
   (check-integer num)
