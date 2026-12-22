@@ -130,7 +130,7 @@
     ((floatp object) 'FLOAT)
     ((stringp object) 'STRING)
     ((hash-table-p object) 'HASH-TABLE)
-    ((vectorp object)
+    ((and (vectorp object) (> (length object) 0))
      (case (aref object 0)
        (CHARACTER 'CHARACTER)
        (STRING 'STRING)

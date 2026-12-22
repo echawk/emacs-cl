@@ -1102,6 +1102,61 @@
    (2 3 nil)
    (nil 3 3)))
 
+(deftest "symbols print so that they read back"
+  (let ((*package* (find-package :emacs-cl-tests)))
+    (mapcar #'prin1-to-string
+            (list '|foo| '|a b| '|| '|1| '|+1| '|1e5| '|.| '|a:b| '|a\|b|
+                  '1+ '+ ':|x| (make-symbol "G"))))
+  ("|foo|" "|a b|" "||" "|1|" "|+1|" "|1e5|" "|.|" "|a:b|" "|a\\|b|"
+   "1+" "+" ":|x|" "#:G"))
+
+(deftest "readtable case and *PRINT-CASE* determine the case of symbols"
+  (let ((result nil))
+    (dolist (readtable-case '(:upcase :downcase :preserve :invert) (nreverse result))
+      (dolist (print-case '(:upcase :downcase :capitalize))
+        (let ((*readtable* (copy-readtable nil)))
+          (setf (readtable-case *readtable*) readtable-case)
+          (push (with-output-to-string (s)
+                  (dolist (name '("ABC" "Abc" "abc"))
+                    (write (make-symbol name) :stream s :case print-case
+                           :escape nil)
+                    (write-char #\Space s)))
+                result)))))
+  ("ABC Abc abc " "abc abc abc " "Abc Abc abc "
+   "ABC ABC ABC " "ABC Abc abc " "ABC Abc Abc "
+   "ABC Abc abc " "ABC Abc abc " "ABC Abc abc "
+   "abc Abc ABC " "abc Abc ABC " "abc Abc ABC "))
+
+(deftest "printing numbers in a radix"
+  (mapcar (lambda (base) (write-to-string '(10 -5 1/2) :base base :radix t))
+          '(2 3 8 10 16))
+  ("(#b1010 #b-101 #b1/10)" "(#3r101 #3r-12 #3r1/2)" "(#o12 #o-5 #o1/2)"
+   "(10. -5. #10r1/2)" "(#xA #x-5 #x1/2)"))
+
+(deftest "printing floats"
+  (mapcar #'prin1-to-string
+          '(0.0 -0.0 1.5 0.001 1e-4 1.5e-5 1e6 9999999.0 1e7 123456789.5 1e22))
+  ("0.0" "-0.0" "1.5" "0.001" "1.0e-4" "1.5e-5" "1000000.0" "9999999.0"
+   "1.0e7" "1.234567895e8" "1.0e22"))
+
+(deftest "*PRINT-LEVEL* and *PRINT-LENGTH* limit lists and arrays"
+  (list (write-to-string '(1 (2 (3)) #(1 (2)) #2a((1 2) (3 4))) :level 2)
+        (write-to-string '(1 2 3 4 #(1 2 3 4)) :length 3)
+        (write-to-string #(1 2 3 4) :length 3)
+        (write-to-string '(1 2 3) :length 3))
+  ("(1 (2 #) #(1 #) #2A(# #))" "(1 2 3 ...)" "#(1 2 3 ...)" "(1 2 3)"))
+
+(deftest "arrays print readably whatever their dimensions and element type"
+  (let ((array (read-from-string
+                (write-to-string (make-array '(2 0 3)) :readably t)))
+        (characters (read-from-string
+                     (write-to-string (make-array '(1 2) :element-type 'character
+                                                         :initial-element #\a)
+                                      :readably t))))
+    (list (array-dimensions array) (array-element-type characters)
+          (aref characters 0 1)))
+  ((2 0 3) character #\a))
+
 ; (unless (or (= *emacs-version* 20)
 ; 	    (el:|featurep| 'el:|xemacs|))
 ;   (deftest "printing circular structures"
@@ -1325,6 +1380,58 @@
   (declare (ignore object))
   (return-from declared-method (+ offset delta)))
 
+(deftest "FORMAT directives with parameters and modifiers"
+  (list (format nil "~5D|~,,,3:D|~5,'0D|~+3@A|~V,VD" 42 1234567 7 'a 4 #\* 3)
+        (format nil "~{~A~^, ~}|~:{~A~}|~@{~A~#[~:;,~]~}" '(1 2) '((3 4) (5)) 6 7)
+        (format nil "~[a~;b~:;c~]~:[f~;t~]~@[~A~]~D item~:P" 9 nil 3 1)
+        (format nil "~A ~? ~@?~%" 1 "~A" '(2) "~A" 3)
+        (format nil "a~~b~
+                     c~A ~:*~A ~2@*~A" 'x 'y 'z))
+  ("   42|1,234,567|00007|  A|***3" "1, 2|35|6,7" "cf31 item" "1 2 3
+" "a~bcX X Z"))
+
+(deftest "FORMAT directives interpreted by Invistra"
+  (list (format nil "~5,2F|~E|~$" 3.14159 314.0 2.5)
+        (format nil "~R ~:R ~@R" 1234 21 1999)
+        (format nil "~10<a~;b~>|~10:@<a~>|~(ABC~)|~:(abc def~)" )
+        (format nil "a~5Tb~3@Tc"))
+  (" 3.14|3.14e+2|2.50"
+   "one thousand two hundred thirty-four twenty-first MCMXCIX"
+   "a        b|    a     |abc|Abc Def" "a    b   c"))
+
+(deftest "FORMATTER returns the arguments it does not use"
+  (let ((rest nil))
+    (list (with-output-to-string (s)
+            (push (funcall (formatter "~A~A") s 1 2 3 4) rest)
+            (push (funcall (formatter "~A~5D") s 1 2 3 4) rest)
+            (push (funcall (formatter "~A~4F") s 1 2 3 4) rest))
+          rest))
+  ("121    21 2.0" ((3 4) (3 4) (3 4))))
+
+(deftest "pretty printing"
+  (list (write-to-string '(defun foo (a) (let ((b `(a ,a))) (list 'a #'b b)))
+                         :pretty t :right-margin 30)
+        (with-output-to-string (s)
+          (pprint-logical-block (s '(a b c) :prefix "<" :suffix ">")
+            (loop (pprint-exit-if-list-exhausted)
+                  (write (pprint-pop) :stream s)
+                  (pprint-exit-if-list-exhausted)
+                  (write-char #\- s))))
+        (let ((*print-level* 1) (*print-pretty* t))
+          (with-output-to-string (s)
+            (pprint-logical-block (s '((1)) :prefix "{" :suffix "}")
+              (pprint-logical-block (s '(1)) (write 1 :stream s))))))
+  ("(DEFUN FOO (A)
+  (LET ((B `(A ,A)))
+    (LIST 'A #'B B)))" "<A-B-C>" "{#}"))
+
+(deftest "a pprint dispatch table overrides the standard printing"
+  (let ((*print-pprint-dispatch* (copy-pprint-dispatch nil)))
+    (set-pprint-dispatch 'integer (lambda (s object) (format s "<~D>" (- object))))
+    (list (write-to-string '(1 a) :pretty t) (write-to-string '(1 a) :pretty nil)
+          (nth-value 1 (pprint-dispatch 1 nil))))
+  ("(<-1> A)" "(1 A)" nil))
+
 (deftest "method bodies are compiled in their lexical environment"
   (progn
     (defgeneric lexical-method (x &key &allow-other-keys))
@@ -1339,6 +1446,14 @@
                   (find-method #'lexical-method '() (list (find-class 'symbol))))
                  'function)))
   (16 10 #t))
+
+(deftest "&AUX parameters are bound in sequence, special ones dynamically"
+  (let ((*print-level* 5))
+    (funcall (compile nil '(lambda (x &aux (*print-level* (1- *print-level*))
+                                           (y (+ x *print-level*)))
+                            (list y (symbol-value '*print-level*))))
+             1))
+  (5 4))
 
 (deftest "method declarations and optional arguments"
   (list (declared-method :symbol 40 :delta 2) (eq (eql 42 42) t))

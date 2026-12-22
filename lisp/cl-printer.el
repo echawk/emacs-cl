@@ -81,7 +81,7 @@
       (setf (pprint-table-contents table)
 	    (printing-library-call "MAKE-TABLE"))))
 
-(cl:defun COPY-PPRINT-DISPATCH (&OPTIONAL (table *PRINT-PPRINT-DISPATCH*))
+(defun* COPY-PPRINT-DISPATCH (&optional (table *PRINT-PPRINT-DISPATCH*))
   (unless table
     (setq table *initial-pprint-dispatch*))
   (check-pprint-table table)
@@ -97,7 +97,7 @@
 		(memq (aref object 0)
 		      '(CHARACTER RATIO COMPLEX STRING BIT-VECTOR PATHNAME))))))
 
-(cl:defun PPRINT-DISPATCH (object &OPTIONAL (table *PRINT-PPRINT-DISPATCH*))
+(defun* PPRINT-DISPATCH (object &optional (table *PRINT-PPRINT-DISPATCH*))
   (unless table
     (setq table *initial-pprint-dispatch*))
   (check-pprint-table table)
@@ -105,15 +105,15 @@
       (cl:values (lambda (stream object) (PRINT-OBJECT object stream)) nil)
       (printing-library-call "DISPATCH" object (pprint-library-table table))))
 
-(cl:defun SET-PPRINT-DISPATCH (type fn
-			       &OPTIONAL (priority 0)
-					 (table *PRINT-PPRINT-DISPATCH*))
+(defun* SET-PPRINT-DISPATCH (type fn
+			     &optional (priority 0)
+				       (table *PRINT-PPRINT-DISPATCH*))
   (check-pprint-table table)
   (unless (REALP priority)
     (type-error priority 'REAL))
   (printing-library-call "SET-DISPATCH" (pprint-library-table table)
 			 type fn priority)
-  nil)
+  (cl:values nil))
 
 (defun PPRINT-NEWLINE (kind &optional stream)
   (let ((kinds (list (kw LINEAR) (kw FILL) (kw MISER) (kw MANDATORY))))
@@ -121,7 +121,7 @@
       (type-error kind (cons 'MEMBER kinds))))
   (when (and *PRINT-PRETTY* (printing-library-loaded-p))
     (printing-library-call "NEWLINE" kind (output-stream stream)))
-  nil)
+  (cl:values nil))
 
 (defun PPRINT-INDENT (relative-to n &optional stream)
   (unless (memq relative-to (list (kw BLOCK) (kw CURRENT)))
@@ -130,7 +130,7 @@
     (type-error n 'REAL))
   (when (and *PRINT-PRETTY* (printing-library-loaded-p))
     (printing-library-call "INDENT" relative-to n (output-stream stream)))
-  nil)
+  (cl:values nil))
 
 (defun PPRINT-TAB (kind column increment &optional stream)
   (let ((kinds (list (kw LINE) (kw SECTION)
@@ -139,29 +139,29 @@
       (type-error kind (cons 'MEMBER kinds))))
   (when (and *PRINT-PRETTY* (printing-library-loaded-p))
     (printing-library-call "TAB" kind column increment (output-stream stream)))
-  nil)
+  (cl:values nil))
 
-(cl:defun PPRINT-FILL (stream object &OPTIONAL (colon-p T) at-sign-p)
+(defun* PPRINT-FILL (stream object &optional (colon-p T) at-sign-p)
   (printing-library-call "FILL-LIST" (output-stream stream) object
 			 colon-p at-sign-p)
-  nil)
+  (cl:values nil))
 
-(cl:defun PPRINT-LINEAR (stream object &OPTIONAL (colon-p T) at-sign-p)
+(defun* PPRINT-LINEAR (stream object &optional (colon-p T) at-sign-p)
   (printing-library-call "LINEAR-LIST" (output-stream stream) object
 			 colon-p at-sign-p)
-  nil)
+  (cl:values nil))
 
-(cl:defun PPRINT-TABULAR (stream object
-			  &OPTIONAL (colon-p T) at-sign-p (tab-size 16))
+(defun* PPRINT-TABULAR (stream object
+			  &optional (colon-p T) at-sign-p (tab-size 16))
   (printing-library-call "TABULAR-LIST" (output-stream stream) object
 			 colon-p at-sign-p tab-size)
-  nil)
+  (cl:values nil))
 
 (defun pprint-logical-block (stream object function prefix per-line-prefix-p
 			     suffix)
   (printing-library-call "LOGICAL-BLOCK" (output-stream stream) object function
 			 prefix per-line-prefix-p suffix)
-  nil)
+  (cl:values nil))
 
 (cl:defmacro PPRINT-LOGICAL-BLOCK ((stream object &rest keys) &body body)
   (apply #'expand-pprint-logical-block stream object body keys))
@@ -472,17 +472,33 @@
 (defun print-array (array stream)
   (let ((dims (ARRAY-DIMENSIONS array)))
     (cond
-      ;; The rank and the contents don't tell the dimensions after a zero.
-      ((and *PRINT-READABLY* (memq 0 (butlast dims)))
+      ;; #nA doesn't tell the dimensions after a zero, or the element type.
+      ((and *PRINT-READABLY*
+	    (or (memq 0 (butlast dims))
+		(not (eq (ARRAY-ELEMENT-TYPE array) 'T))))
        (unless *READ-EVAL*
 	 (print-not-readable array))
        (WRITE-STRING "#." stream)
-       (write-object (list 'MAKE-ARRAY (list 'QUOTE dims)) stream))
+       (write-object
+	(list 'MAKE-ARRAY (list 'QUOTE dims)
+	      (kw ELEMENT-TYPE) (list 'QUOTE (ARRAY-ELEMENT-TYPE array))
+	      (kw INITIAL-CONTENTS)
+	      (list 'QUOTE (array-contents-list array dims nil)))
+	stream))
       (t
        (with-print-level (stream)
 	 (WRITE-STRING (format "#%dA" (length dims)) stream)
 	 (let ((*PRINT-LEVEL* (and *PRINT-LEVEL* (1+ *PRINT-LEVEL*))))
 	   (print-array-elements array stream dims nil)))))))
+
+(defun array-contents-list (array dims indices)
+  (if (null dims)
+      (apply #'AREF array (reverse indices))
+      (let ((contents nil))
+	(dotimes (i (first dims))
+	  (push (array-contents-list array (rest dims) (cons i indices))
+		contents))
+	(nreverse contents))))
 
 (defun print-array-elements (array stream dims indices)
   (if (null dims)
@@ -506,7 +522,8 @@
 	  (when (and limit (>= index limit))
 	    (WRITE-STRING "..." stream)
 	    (throw 'print-length nil))
-	  (write-object (keyword (SYMBOL-NAME (first slot))) stream)
+	  (let ((*PRINT-ESCAPE* T))
+	    (print-symbol (keyword (SYMBOL-NAME (first slot))) stream))
 	  (WRITE-CHAR (ch 32) stream)
 	  (write-object (aref object (incf index)) stream)))
       (WRITE-CHAR (ch 41) stream))))
@@ -548,14 +565,16 @@
       (WRITE-CHAR (ch 32) stream))
     (WRITE-STRING (format "{%d}" (object-identity object)) stream))
   (WRITE-CHAR (ch 62) stream)
-  nil)
+  (cl:values nil))
 
 
 
 ;;; Symbols ----------------------------------------
 
 (defun print-symbol (symbol stream)
-  (let ((name (SYMBOL-NAME symbol)))
+  ;; Readable output has to suit the standard readtable.
+  (let ((*READTABLE* (if *PRINT-READABLY* *standard-readtable* *READTABLE*))
+	(name (SYMBOL-NAME symbol)))
     (cond
       ((printer-escaping-p)
        (print-symbol-prefix symbol stream)
@@ -571,12 +590,12 @@
   (cond
     ((eq (SYMBOL-PACKAGE symbol) *keyword-package*)
      (WRITE-STRING ":" stream))
-    ((MULTIPLE-VALUE-BIND (found status)
-	 (FIND-SYMBOL (SYMBOL-NAME symbol) *PACKAGE*)
-       (and status (eq found symbol))))
     ((null (SYMBOL-PACKAGE symbol))
      (when (or *PRINT-GENSYM* *PRINT-READABLY*)
        (WRITE-STRING "#:" stream)))
+    ((MULTIPLE-VALUE-BIND (found status)
+	 (FIND-SYMBOL (SYMBOL-NAME symbol) *PACKAGE*)
+       (and status (eq found symbol))))
     (t
      (let* ((home (SYMBOL-PACKAGE symbol))
             (nicknames (gethash *PACKAGE* *package-local-nicknames*))

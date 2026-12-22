@@ -437,10 +437,10 @@
     ((STRINGP destination)
      (format-to-stream (make-fill-pointer-output-stream destination)
 		       control args)
-     nil)
+     (cl:values nil))
     (t
      (format-to-stream (if (memq destination '(T t))
 			   *STANDARD-OUTPUT*
 			   destination)
 		       control args)
-     nil)))
+     (cl:values nil))))
