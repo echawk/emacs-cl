@@ -178,7 +178,8 @@
 (defstruct (std-instance (:constructor allocate-std-instance (class slots))
                    #+kcl (:constructor make-std-instance-for-sharp-s)
                          (:predicate std-instance-p)
-                         (:print-function print-std-instance))
+                         ;; emacs-cl calls PRINT-OBJECT for instances itself.
+                         #-emacs-cl (:print-function print-std-instance))
   class
   slots)
 
@@ -336,6 +337,9 @@
   (when (el:|structurep| x)
     (return-from built-in-class-of
       (or (find-class (type-of x) nil) (find-class 'structure-object))))
+  (let ((name (el:|built-in-class-name| x)))
+    (when name
+      (return-from built-in-class-of (find-class name))))
   (typecase x
     (null                                          (find-class 'null))
     ((and symbol (not null))                       (find-class 'symbol))
@@ -1116,7 +1120,8 @@
        :lambda-list ',lambda-list
        :qualifiers ',qualifiers
        :specializers ,(canonicalize-specializers specializers) 
-       :body ',body
+       :body ,(method-function-form
+                function-name lambda-list body)
        :environment (top-level-environment))))
 
 (defun canonicalize-specializers (specializers)
@@ -1324,7 +1329,9 @@
     :lambda-list '(object)
     :qualifiers ()
     :specializers (list class)
-    :body `(slot-value object ',slot-name)
+    :body #'(lambda (args next-emfun)
+              (declare (ignore next-emfun))
+              (slot-value (car args) slot-name))
     :environment (top-level-environment))
   (values))
 
@@ -1335,8 +1342,9 @@
     :lambda-list '(new-value object)
     :qualifiers ()
     :specializers (list (find-class 't) class)
-    :body `(setf (slot-value object ',slot-name)
-                 new-value)
+    :body #'(lambda (args next-emfun)
+              (declare (ignore next-emfun))
+              (setf (slot-value (cadr args) slot-name) (car args)))
     :environment (top-level-environment))
   (values))
 
@@ -1521,22 +1529,26 @@
                    (if (eq (class-of gf) the-class-standard-gf)
                        #'std-compute-effective-method-function
                        #'compute-effective-method-function)
-                   gf (remove around methods))))
-          #'(lambda (args)
-              (funcall (method-function around) args next-emfun)))
+                   gf (remove around methods)))
+              (function (method-function around)))
+          #'(lambda (args) (funcall function args next-emfun)))
         (if short-p
             (short-combination-function combination primaries)
-            (let ((next-emfun (compute-primary-emfun (cdr primaries)))
-                  (befores (remove-if-not #'before-method-p methods))
+            (let ((primary (compute-primary-emfun primaries))
+                  (befores (mapcar #'method-function
+                                   (remove-if-not #'before-method-p methods)))
                   (reverse-afters
-                    (reverse (remove-if-not #'after-method-p methods))))
-              #'(lambda (args)
-                  (dolist (before befores)
-                    (funcall (method-function before) args nil))
-                  (multiple-value-prog1
-                    (funcall (method-function (car primaries)) args next-emfun)
-                    (dolist (after reverse-afters)
-                      (funcall (method-function after) args nil)))))))))
+                    (mapcar #'method-function
+                            (reverse (remove-if-not #'after-method-p methods)))))
+              (if (or befores reverse-afters)
+                  #'(lambda (args)
+                      (dolist (before befores)
+                        (funcall before args nil))
+                      (multiple-value-prog1
+                        (funcall primary args)
+                        (dolist (after reverse-afters)
+                          (funcall after args nil))))
+                  primary))))))
 
 (defun emit-combination-method (method next-methods args)
   (if (and (consp method) (eq (first method) 'make-method))
@@ -1570,9 +1582,9 @@
 (defun compute-primary-emfun (methods)
   (if (null methods)
       nil
-      (let ((next-emfun (compute-primary-emfun (cdr methods))))               
-        #'(lambda (args)
-            (funcall (method-function (car methods)) args next-emfun)))))
+      (let ((function (method-function (car methods)))
+            (next-emfun (compute-primary-emfun (cdr methods))))
+        #'(lambda (args) (funcall function args next-emfun)))))
 
 ;;; apply-method and compute-method-function
 
@@ -1584,10 +1596,21 @@
                (compute-effective-method-function
                  (method-generic-function method) next-methods))))
 
+;;; DEFMETHOD supplies the body as a function, so it is compiled in the lexical
+;;; environment of the DEFMETHOD form. Other callers may pass a form.
 (defun std-compute-method-function (method)
-  (let ((form (method-body method))
-        (lambda-list (method-lambda-list method))
-        (prefix nil))
+  (let ((body (method-body method)))
+    (if (functionp body)
+        body
+        (compile-in-lexical-environment
+          (method-environment method)
+          (cadr (method-function-form
+                  (let ((gf (method-generic-function method)))
+                    (and gf (generic-function-name gf)))
+                  (method-lambda-list method) body))))))
+
+(defun method-function-form (name lambda-list form)
+  (let ((prefix nil))
     ;; DEFMETHOD stores its implicit block in the method body. The lambda
     ;; must see the declarations before that block so they bind parameters.
     (when (and (consp form) (eq (car form) 'block))
@@ -1601,13 +1624,13 @@
                  (push (pop body) prefix))
                 (t (return))))
         (setq form (list* 'block (cadr form) body))))
-    (compile-in-lexical-environment (method-environment method)
-      `(lambda (args next-emfun)
+    `(function
+       (lambda (args next-emfun)
          (flet ((call-next-method (&rest cnm-args)
                   (if (null next-emfun)
                       (error "No next method for the~@
-                              generic function ~S." 
-                             (method-generic-function ',method))
+                              generic function ~S."
+                             ',name)
                       (funcall next-emfun (or cnm-args args))))
                 (next-method-p ()
                   (not (null next-emfun))))
@@ -1620,13 +1643,19 @@
 ;;; generic functions.
 
 (defun kludge-arglist (lambda-list)
-  (if (and (member '&key lambda-list)
-           (not (member '&allow-other-keys lambda-list)))
-      (append lambda-list '(&allow-other-keys))
-      (if (and (not (member '&rest lambda-list))
-               (not (member '&key lambda-list)))
-          (append lambda-list '(&key &allow-other-keys))
-          lambda-list)))
+  (let* ((aux (member '&aux lambda-list))
+         (main (ldiff lambda-list aux))
+         (key (member '&key main))
+         (positional (ldiff main key))
+         (rest (if (member '&rest positional)
+                   ()
+                   (list '&rest (make-symbol "REST")))))
+    (append positional
+            (cond ((or (null (cdr key)) (eq (cadr key) '&allow-other-keys))
+                   rest)
+                  ((member '&allow-other-keys key) key)
+                  (t (append key '(&allow-other-keys))))
+            aux)))
 
 ;;; Run-time environment hacking (Common Lisp ain't got 'em).
 
@@ -1762,7 +1791,7 @@
 
 (defmethod print-object ((instance standard-object) stream)
   (print-unreadable-object (instance stream :identity t)
-     (format stream "~:(~S~)"
+     (format stream "~S"
                     (class-name (class-of instance))))
   instance)
 
@@ -1907,7 +1936,7 @@
 
 (defmethod print-object ((class standard-class) stream)
   (print-unreadable-object (class stream :identity t)
-    (format stream "~:(~S~) ~S"
+    (format stream "~S ~S"
             (class-name (class-of class))
             (class-name class)))
   class)
@@ -1945,7 +1974,7 @@
 
 (defmethod print-object ((gf standard-generic-function) stream)
   (print-unreadable-object (gf stream :identity t)
-     (format stream "~:(~S~) ~S"
+     (format stream "~S ~S"
              (class-name (class-of gf)) 
              (generic-function-name gf)))
   gf)
@@ -1959,7 +1988,7 @@
 
 (defmethod print-object ((method standard-method) stream)
   (print-unreadable-object (method stream :identity t)
-     (format stream "~:(~S~) ~S~{ ~S~} ~S"
+     (format stream "~S ~S~{ ~S~} ~S"
                     (class-name (class-of method))
                     (generic-function-name
                       (method-generic-function method))

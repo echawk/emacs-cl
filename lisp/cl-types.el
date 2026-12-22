@@ -84,11 +84,19 @@
 ;;; CLOSETTE package, which emacs-cl represents as uninterned Elisp symbols,
 ;;; so they have to be looked up by name; and its functions are interpreted
 ;;; CL closures, so they must be invoked through emacs-cl's own APPLY.
+(defvar *clos-symbols* (make-hash-table :test #'equal))
+
+(defun clos-symbol (name)
+  "Closette's symbol NAME, once it is bound or fbound."
+  (or (gethash name *clos-symbols*)
+      (let* ((package (and (fboundp 'FIND-PACKAGE) (FIND-PACKAGE "CLOSETTE")))
+	     (symbol (and package (cl:values (FIND-SYMBOL name package)))))
+	(when (and symbol (or (fboundp symbol) (boundp symbol)))
+	  (puthash name symbol *clos-symbols*)))))
+
 (defun clos-function (name)
-  (let ((package (and (fboundp 'FIND-PACKAGE) (FIND-PACKAGE "CLOSETTE"))))
-    (when package
-      (let ((symbol (FIND-SYMBOL name package)))
-	(and symbol (fboundp symbol) (symbol-function symbol))))))
+  (let ((symbol (clos-symbol name)))
+    (and symbol (fboundp symbol) (symbol-function symbol))))
 
 (defun clos-call (name &rest args)
   (APPLY (clos-function name) args))
@@ -103,14 +111,31 @@
 
 (defun generic-function-object-p (fn)
   "Whether FN is the function installed for a closette generic function."
-  (when (FIND-PACKAGE "CLOSETTE")
-    (let ((table (FIND-SYMBOL "*FUNCALLABLE-INSTANCES*" "CLOSETTE")))
-      (and table (boundp table) (gethash fn (symbol-value table)) t))))
+  (let ((table (clos-symbol "*FUNCALLABLE-INSTANCES*")))
+    (and table (boundp table) (gethash fn (symbol-value table)) t)))
 
 (defvar clos-funcallable-objects (make-hash-table :test 'eq :weakness 'key))
 
 (defun clos-funcallable-object (function)
   (car (gethash function clos-funcallable-objects)))
+
+;;; BUILT-IN-CLASS-OF asks this first, because its own TYPECASE is slow.
+(defun built-in-class-name (object)
+  "The name of the class of OBJECT if its representation alone tells, or nil."
+  (cond
+    ((null object) 'NULL)
+    ((symbolp object) 'SYMBOL)
+    ((consp object) 'CONS)
+    ((integerp object) 'INTEGER)
+    ((floatp object) 'FLOAT)
+    ((stringp object) 'STRING)
+    ((hash-table-p object) 'HASH-TABLE)
+    ((vectorp object)
+     (case (aref object 0)
+       (CHARACTER 'CHARACTER)
+       (STRING 'STRING)
+       (RATIO 'RATIO)
+       (COMPLEX 'COMPLEX)))))
 
 (defvar *std-instance-tag* nil
   "The tag closette's DEFSTRUCT puts in slot 0 of every CLOS instance.")

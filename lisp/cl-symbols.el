@@ -39,7 +39,7 @@
 					    (binary+ *GENSYM-COUNTER* 1)))))
 	((INTEGERP x)	(values "G" x))
 	(t		(type-error x '(OR STRING INTEGER))))
-    (MAKE-SYMBOL (FORMAT nil "~A~D" prefix suffix))))
+    (MAKE-SYMBOL (concat (el-string prefix) (number-to-string suffix)))))
 
 (DEFVAR *GENSYM-COUNTER* 1)
 

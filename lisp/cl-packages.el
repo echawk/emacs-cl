@@ -469,5 +469,7 @@
   (EXPORT sym *keyword-package*))
 
 ;;; Redefine the keyword function (initially defined in utils.el).
+;;; Compiled functions with keyword parameters call this on every invocation.
 (defun keyword (name)
-  (cl:values (INTERN name *keyword-package*)))
+  (or (gethash name *keyword-cache*)
+      (puthash name (cl:values (INTERN name *keyword-package*)) *keyword-cache*)))
