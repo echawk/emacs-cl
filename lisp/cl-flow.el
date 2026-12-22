@@ -483,29 +483,7 @@ KEYS is t if any key is allowed."
 (defun CONSTANTLY (value)
   (apply-partially (lambda (value &rest args) value) value))
 
-(defun EVERY (predicate &rest sequences)
-  (let ((i 0)
-	(length (apply #'min (mapcar #'LENGTH sequences))))
-    (catch 'EVERY
-      (while (< i length)
-	(unless (APPLY predicate
-		       (mapcar (lambda (sequence) (ELT sequence i)) sequences))
-	  (throw 'EVERY nil))
-	(setq i (1+ i)))
-      T)))
-
-(defun SOME (predicate &rest sequences)
-  (let ((i 0)
-	(length (apply #'min (mapcar #'LENGTH sequences))))
-    (catch 'SOME
-      (while (< i length)
-	(let ((value
-	       (APPLY predicate
-		      (mapcar (lambda (sequence) (ELT sequence i)) sequences))))
-	  (when value
-	    (throw 'SOME value)))
-	(setq i (1+ i)))
-      nil)))
+;;; EVERY and SOME are in cl-sequences.el.
 
 (defun NOTEVERY (predicate &rest sequences)
   (not (apply #'EVERY predicate sequences)))

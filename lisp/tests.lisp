@@ -362,6 +362,65 @@
         (remove-if-not #'oddp #(1 2 3)))
   (#(1 3 4 7) (1 4 5 7) #(1 3 4) "ac" #*11 #((2)) #(1 3)))
 
+(deftest "substitution on all sequences honors bounds, count and direction"
+  (list (substitute 'x 1 '(1 2 1 1) :count 1)
+        (substitute 'x 1 '(1 2 1 1) :count 2 :from-end t)
+        (substitute 'x 1 #(1 2 1 1) :start 1 :end 3)
+        (substitute-if #\- #'upper-case-p "aBcDE" :count 2 :from-end t)
+        (substitute-if-not 'x #'oddp '(1 2 3 4) :key #'1+)
+        (nsubstitute-if-not 1 #'zerop (copy-seq #*0110))
+        (nsubstitute 'x 1 (list 1 2 1) :count -1)
+        (let* ((list (list 1 2 1))
+               (new (substitute 'x 1 list)))
+          (list list new)))
+  ((x 2 1 1) (1 2 x x) #(1 2 x 1) "aBc--" (x 2 x 4) #*0110 (1 2 1)
+   ((1 2 1) (x 2 x))))
+
+(deftest "searching from the end and mismatches"
+  (list (find-if #'oddp '(1 2 3 4) :from-end t :end 2)
+        (position 1 #(1 1 1) :from-end t :start 1 :end 2)
+        (position-if #'oddp '(1 2 3) :start 1 :from-end t :end 2)
+        (search "ab" "ababab" :from-end t :end2 5)
+        (search '(1) '(1 2 1) :start2 1)
+        (search "" "abc" :from-end t)
+        (mismatch "abc" "xbc" :from-end t)
+        (mismatch "xabc" "abc" :from-end t)
+        (mismatch '(1 2 3) #(1 2))
+        (mismatch "abc" "abc" :from-end t))
+  (1 1 nil 2 2 3 1 1 2 nil))
+
+(deftest "duplicates are removed at the right end, within bounds"
+  (list (remove-duplicates '(a b a c a))
+        (remove-duplicates '(a b a c a) :from-end t)
+        (remove-duplicates #(a a b a a) :start 1 :end 4)
+        (remove-duplicates '(1 2 5 3) :test #'<)
+        (remove-duplicates "aBAb" :test #'char-equal :from-end t))
+  ((b c a) (a b c) #(a b a a) (5 3) "aB"))
+
+(deftest "sequence functions check indices, types and lengths"
+  (flet ((type-errors (&rest functions)
+           (mapcar (lambda (function)
+                     (handler-case (progn (funcall function) :none)
+                       (type-error () t)))
+                   functions)))
+    (type-errors (lambda () (elt '(1 2) 2))
+                 (lambda () (elt (vector 1 2) -1))
+                 (lambda () (elt (make-array 3 :fill-pointer 1) 2))
+                 (lambda () (find 1 '(3 . 2)))
+                 (lambda () (subseq '(1 2) 1 3))
+                 (lambda () (fill (list 1 2) 0 :start 2 :end 1))
+                 (lambda () (make-sequence '(vector * 2) 3))
+                 (lambda () (concatenate '(string 3) "ab"))
+                 (lambda () (merge 'symbol (list 1) (list 2) #'<))
+                 (lambda () (map 'integer #'identity '(1)))))
+  (t t t t t t t t t t))
+
+(deftest "map-into sets the fill pointer"
+  (let ((vector (make-array 5 :fill-pointer 1 :initial-element 0)))
+    (map-into vector #'+ '(1 2 3) #(10 20 30 40))
+    (list vector (map-into (list 1 2 3) #'1+ '(5)) (elt vector 2)))
+  (#(11 22 33) (6 2 3) 33))
+
 (deftest "destructuring-bind"
   (list
    (destructuring-bind (&rest a) nil

@@ -1,4 +1,4 @@
-;;;; -*- mode: emacs-lisp; lexical-binding: nil -*-
+;;;; -*- mode: emacs-lisp; lexical-binding: t -*-
 ;;;
 ;;; Copyright (C) 2003, 2004 Lars Brinkhoff.
 ;;; This file implements operators in chapter 17, Sequences.
@@ -7,10 +7,249 @@
 
 ;;; System Class SEQUENCE
 
+;;; The standard functions share these parts:
+;;;
+;;; - sequence-function, item-test, predicate-test and comparison turn
+;;;   function designators and the :KEY, :TEST and :TEST-NOT arguments into
+;;;   Emacs Lisp functions, which are called without going through FUNCALL.
+;;; - check-bounds validates :START and :END.
+;;; - scan-sequence visits the elements between two indices, and
+;;;   scan-sequences those of several sequences in parallel.
+;;; - sequence-from-list makes a sequence of a type that the user specified.
+
+(defun sequence-function (designator)
+  "An Emacs Lisp function that calls the function that DESIGNATOR names."
+  (cond
+    ((or (COMPILED-FUNCTION-P designator) (host-lambda-p designator))
+     designator)
+    ((INTERPRETED-FUNCTION-P designator)
+     (lambda (&rest args) (APPLY designator args)))
+    (t
+     (sequence-function (designated-function designator)))))
+
+(defun key-function (key)
+  "The function for a :KEY argument, or nil if it's the identity."
+  (if (or (null key) (eq key 'IDENTITY)
+	  (eq key (symbol-function 'IDENTITY)))
+      nil
+      (sequence-function key)))
+
+(defun designates-p (designator name)
+  (or (eq designator name) (eq designator (symbol-function name))))
+
+(defun comparison (test test-not)
+  "A function of two arguments for :TEST and :TEST-NOT arguments."
+  (cond
+    ((and test test-not)
+     (ERROR "Both :TEST and :TEST-NOT are supplied."))
+    (test-not
+     (let ((fn (sequence-function test-not)))
+       (lambda (x y) (not (funcall fn x y)))))
+    ((null test)
+     #'EQL)
+    (t
+     (sequence-function test))))
+
+(defun compared-by-eq-p (item test test-not)
+  "True if :TEST and :TEST-NOT compare ITEM to anything else like EQ."
+  (and (null test-not)
+       (or (and test (designates-p test 'EQ))
+	   (and (or (symbolp item) (fixnump item))
+		(or (null test) (designates-p test 'EQL))))))
+
+(defun item-test (item test test-not key)
+  "A function that tells whether its argument matches ITEM."
+  (let ((key (key-function key)))
+    (if (compared-by-eq-p item test test-not)
+	(if key
+	    (lambda (x) (eq item (funcall key x)))
+	    (lambda (x) (eq item x)))
+	(let ((fn (comparison test test-not)))
+	  (if key
+	      (lambda (x) (funcall fn item (funcall key x)))
+	      (lambda (x) (funcall fn item x)))))))
+
+(defun predicate-test (predicate key &optional complement)
+  "A function that tells whether its argument satisfies PREDICATE, or
+doesn't if COMPLEMENT is true."
+  (let ((fn (sequence-function predicate))
+	(key (key-function key)))
+    (cond
+      ((and key complement)	(lambda (x) (not (funcall fn (funcall key x)))))
+      (key			(lambda (x) (funcall fn (funcall key x))))
+      (complement		(lambda (x) (not (funcall fn x))))
+      (t			fn))))
+
+(defun check-bounds (start end length)
+  "Check the bounding indices of a sequence.  Return the ending one."
+  (unless end
+    (setq end length))
+  (unless (and (integerp end) (<= 0 end length))
+    (type-error end (list 'INTEGER 0 length)))
+  (unless (and (integerp start) (<= 0 start end))
+    (type-error start (list 'INTEGER 0 end)))
+  end)
+
+(defun check-count (count)
+  "The number of elements a :COUNT argument allows, or nil for no limit."
+  (when count
+    (unless (integerp count)
+      (type-error count '(OR NULL INTEGER)))
+    (max count 0)))
+
+(defmacro* do-indices ((index start end from-end) &body body)
+  "Evaluate BODY for each INDEX in a range until it's true.  Return that."
+  (with-gensyms (result low high)
+    `(let ((,low ,start) (,high ,end) (,result nil) ,index)
+       (if ,from-end
+	   (while (and (not ,result) (< ,low ,high))
+	     (setq ,high (1- ,high)
+		   ,index ,high
+		   ,result (progn ,@body)))
+	   (while (and (not ,result) (< ,low ,high))
+	     (setq ,index ,low
+		   ,result (progn ,@body)
+		   ,low (1+ ,low))))
+       ,result)))
+
+(defun scan-sequence (fn sequence start end from-end)
+  "Call FN with each element of SEQUENCE and its index, until it returns
+true.  Return that value.  START and END must be valid."
+  (prog1
+      (cond
+	((consp sequence)
+	 (let ((tail (nthcdr start sequence)))
+	   (if from-end
+	       (let ((elements nil))
+		 (dotimes (_ (- end start))
+		   (push (pop tail) elements))
+		 (do-indices (i start end t)
+		   (funcall fn (pop elements) i)))
+	       (do-indices (i start end nil)
+		 (funcall fn (pop tail) i)))))
+	((vector-and-typep sequence 'SIMPLE-VECTOR)
+	 (do-indices (i start end from-end)
+	   (funcall fn (aref sequence (1+ i)) i)))
+	(t
+	 (do-indices (i start end from-end)
+	   (funcall fn (ROW-MAJOR-AREF sequence i) i))))
+    (setq nvals 1 mvals nil)))
+
+(defun sequence-to-list (sequence &optional start end)
+  "The elements of SEQUENCE between START and END, in a list that may
+share conses with SEQUENCE."
+  (cond
+    ((and (listp sequence) (memq start '(nil 0)) (null end))
+     sequence)
+    ((and (null start) (stringp sequence))
+     (mapcar #'CODE-CHAR sequence))
+    (t
+     (setq start (or start 0)
+	   end (check-bounds start end (LENGTH sequence)))
+     (if (vector-and-typep sequence 'SIMPLE-VECTOR)
+	 (append (substring sequence (1+ start) (1+ end)) nil)
+	 (let ((result nil))
+	   (scan-sequence (lambda (x i) (push x result) nil)
+			  sequence start end nil)
+	   (nreverse result))))))
+
+(defun scan-sequences (fn sequences)
+  "Call FN with the first elements of the SEQUENCES, then with the second
+and so on, until it returns true or a sequence ends.  Return FN's value."
+  (let ((result nil))
+    (if (and sequences (null (rest sequences)))
+	(let ((list (sequence-to-list (first sequences))))
+	  (while (and list (not result))
+	    (setq result (funcall fn (pop list)))))
+	(let ((lists (mapcar #'sequence-to-list sequences)))
+	  (while (and lists (not (memq nil lists)) (not result))
+	    (setq result (apply fn (mapcar #'car lists))
+		  lists (mapcar #'cdr lists)))))
+    (setq nvals 1 mvals nil)
+    result))
+
+;; These are in chapter 5, but belong here.
+(defun EVERY (predicate sequence &rest sequences)
+  (let ((fn (sequence-function predicate)))
+    (if (scan-sequences (lambda (&rest args) (not (apply fn args)))
+			(cons sequence sequences))
+	nil
+	'T)))
+
+(defun SOME (predicate sequence &rest sequences)
+  (scan-sequences (sequence-function predicate) (cons sequence sequences)))
+
+(defun vector-from-list (list element-type)
+  "A simple vector specialized for the upgraded ELEMENT-TYPE."
+  (ecase element-type
+    ((T)	(vconcat [SIMPLE-VECTOR] list))
+    (CHARACTER	(concat (mapcar #'CHAR-CODE list)))
+    (BIT	(let ((vector (make-bit-vector (length list) 0))
+		      (i -1))
+		  (dolist (bit list vector)
+		    (setf (bref vector (incf i)) bit))))
+    ((nil)	(when list
+		  (type-error (first list) nil))
+		(MAKE-ARRAY 0 (kw ELEMENT-TYPE) nil))))
+
+(defun sequence-type-class (type)
+  "LIST if TYPE is a type of lists, or VECTOR and the upgraded element type
+if it's a type of vectors."
+  ;; Avoid SUBTYPEP for the usual types, because it's slow.
+  (case (if (consp type) (first type) type)
+    ((LIST CONS NULL)			'(LIST))
+    ((STRING SIMPLE-STRING)		'(VECTOR CHARACTER))
+    ((BIT-VECTOR SIMPLE-BIT-VECTOR)	'(VECTOR BIT))
+    ((SIMPLE-VECTOR)			'(VECTOR T))
+    ((VECTOR ARRAY SIMPLE-ARRAY)
+     (let ((element-type (if (and (consp type) (rest type))
+			     (second type)
+			     star)))
+       (list 'VECTOR (if (eq element-type star)
+			 'T
+			 (UPGRADED-ARRAY-ELEMENT-TYPE element-type)))))
+    ((OR)
+     (let ((class (sequence-type-class (second type))))
+       ;; Which one should it be if they differ?
+       (dolist (alternative (cddr type) class)
+	 (unless (equal (sequence-type-class alternative) class)
+	   (not-a-sequence-type type)))))
+    (t
+     (subtypecase type
+       (nil		(not-a-sequence-type type))
+       (LIST		'(LIST))
+       (STRING		'(VECTOR CHARACTER))
+       (BIT-VECTOR	'(VECTOR BIT))
+       (VECTOR		'(VECTOR T))
+       (T		(not-a-sequence-type type))))))
+
+(defun not-a-sequence-type (type)
+  (ERROR 'SIMPLE-TYPE-ERROR
+	 (kw DATUM) type
+	 (kw EXPECTED-TYPE) '(OR (MEMBER LIST VECTOR) CONS)
+	 (kw FORMAT-CONTROL) "~S isn't a recognizable subtype of LIST or VECTOR."
+	 (kw FORMAT-ARGUMENTS) (list type)))
+
+(defun check-sequence-type (sequence type)
+  "Return SEQUENCE, whose class is right for TYPE, if it's of that type."
+  (if (or (memq type '(LIST STRING SIMPLE-STRING VECTOR SIMPLE-VECTOR
+		       BIT-VECTOR SIMPLE-BIT-VECTOR))
+	  (cl:values (TYPEP sequence type)))
+      sequence
+      (type-error sequence type)))
+
+(defun sequence-from-list (list type)
+  "A sequence of the specified TYPE.  It may be LIST itself."
+  (let ((class (sequence-type-class type)))
+    (check-sequence-type (if (eq (first class) 'LIST)
+			     list
+			     (vector-from-list list (second class)))
+			 type)))
+
 (defun COPY-SEQ (sequence)
   (cond
     ((listp sequence)
-     (copy-list sequence))
+     (copy-sequence sequence))
     ((or (stringp sequence) (bit-vector-p sequence) (SIMPLE-VECTOR-P sequence))
      (copy-sequence sequence))
     ((VECTORP sequence)
@@ -18,196 +257,183 @@
     (t
      (type-error sequence 'SEQUENCE))))
 
+(defun check-index (index sequence)
+  (let ((length (LENGTH sequence)))
+    (unless (and (integerp index) (<= 0 index) (< index length))
+      (type-error index (list 'INTEGER 0 (list length))))))
+
 (defun ELT (sequence index)
   (cond
     ((listp sequence)
-     (nth index sequence))
-    ((VECTORP sequence)
-     (if (ARRAY-HAS-FILL-POINTER-P sequence)
-	 (if (cl:< index (FILL-POINTER sequence))
-	     (AREF sequence index)
-	     (error "error"))
-	 (AREF sequence index)))
+     (let ((tail (and (integerp index) (<= 0 index) (nthcdr index sequence))))
+       (if (consp tail)
+	   (car tail)
+	   (check-index index sequence))))
+    ((vector-and-typep sequence 'SIMPLE-VECTOR)
+     (SVREF sequence index))
     (t
-     (type-error sequence 'SEQUENCE))))
+     (check-index index sequence)
+     (ROW-MAJOR-AREF sequence index))))
 
-(defsetf ELT (sequence index) (obj)
-  `(if (listp ,sequence)
-       (setf (nth ,index ,sequence) ,obj)
-       (setf (AREF ,sequence ,index) ,obj)))
+(defun set-elt (sequence index object)
+  (cond
+    ((listp sequence)
+     (let ((tail (and (integerp index) (<= 0 index) (nthcdr index sequence))))
+       (if (consp tail)
+	   (setcar tail object)
+	   (check-index index sequence))))
+    (t
+     (check-index index sequence)
+     (set-row-major-aref sequence index object)))
+  object)
 
-(DEFSETF ELT (sequence index) (obj)
-  `(IF (LISTP ,sequence)
-       (SETF (NTH ,index ,sequence) ,obj)
-       (SETF (AREF ,sequence ,index) ,obj)))
+(defsetf ELT set-elt)
+
+(DEFSETF ELT set-elt)
+
+(defun set-elements (sequence start end next)
+  "Set the elements of SEQUENCE from START to END to successive values of
+the function NEXT."
+  (if (consp sequence)
+      (let ((tail (nthcdr start sequence)))
+	(dotimes (_ (- end start))
+	  (setcar tail (funcall next))
+	  (pop tail)))
+      (do-indices (i start end nil)
+	(set-row-major-aref sequence i (funcall next))
+	nil))
+  sequence)
 
 (cl:defun FILL (seq obj &KEY (START 0) END)
-  ;; TODO: use fillarray when possible
-  (unless END
-    (setq END (LENGTH seq)))
-  (do ((i START (1+ i)))
-      ((eq i END))
-    (setf (ELT seq i) obj))
-  seq)
+  (set-elements seq START (check-bounds START END (LENGTH seq))
+		(lambda () obj)))
 
-(cl:defun MAKE-SEQUENCE (type size &KEY INITIAL-ELEMENT)
-  ;; TODO: An error of type type-error should be signaled if the
-  ;; result type specifies the number of elements and size is
-  ;; different from that number.
-  (subtypecase type
-    (nil
-     (ERROR "Can't make sequence of type nil."))
-    (LIST
-     (make-list size INITIAL-ELEMENT))
-    (BIT-VECTOR
-     (make-bit-vector size (or INITIAL-ELEMENT 0)))
-    (STRING
-     (make-string size (if INITIAL-ELEMENT (CHAR-CODE INITIAL-ELEMENT) 0)))
-    (VECTOR
-     (make-simple-vector size INITIAL-ELEMENT))
-    (T
-     (type-error type '(MEMBER LIST BIT-VECTOR STRING VECTOR)))))
+(cl:defun MAKE-SEQUENCE (type size &KEY (INITIAL-ELEMENT nil element-p))
+  (unless (and (integerp size) (<= 0 size))
+    (type-error size '(INTEGER 0)))
+  (let ((class (sequence-type-class type)))
+    (check-sequence-type
+     (cond
+       ((eq (first class) 'LIST)
+	(make-list size INITIAL-ELEMENT))
+       ((eq (second class) 'T)
+	(make-simple-vector size INITIAL-ELEMENT))
+       (element-p
+	(MAKE-ARRAY size (kw ELEMENT-TYPE) (second class)
+			 (kw INITIAL-ELEMENT) INITIAL-ELEMENT))
+       (t
+	(MAKE-ARRAY size (kw ELEMENT-TYPE) (second class))))
+     type)))
 
 (defun SUBSEQ (seq start &optional end)
-  (unless end
-    (setq end (LENGTH seq)))
+  (setq end (check-bounds start end (LENGTH seq)))
   (cond
+    ((listp seq)
+     (let ((tail (nthcdr start seq)))
+       (if (eq end (+ start (length tail)))
+	   (copy-sequence tail)
+	   (take (- end start) tail))))
     ((stringp seq)
      (substring seq start end))
-    ((listp seq)
-     (if (eq start end)
-	 nil
-	 (let* ((new (copy-list (nthcdr start seq)))
-		(last (nthcdr (- end start 1) new)))
-	   (when last
-	     (setcdr last nil))
-	   new)))
     ((SIMPLE-VECTOR-P seq)
-     (let ((new (make-vector (1+ (- end start)) 'SIMPLE-VECTOR)))
-       (do ((i 1 (1+ i))
-	    (j (1+ start) (1+ j)))
-	   ((> j end) new)
-	 (aset new i (aref seq j)))))
-    ((VECTORP seq)
+     (let ((new (substring seq start (1+ end))))
+       (aset new 0 'SIMPLE-VECTOR)
+       new))
+    (t
      (let ((storage (array-own-storage seq)))
        (if (stringp storage)
 	   (substring storage start end)
-	   (let ((new (MAKE-ARRAY (- end start) (kw ELEMENT-TYPE)
-				  (ARRAY-ELEMENT-TYPE seq))))
-	     (do ((i 0 (1+ i))
-		  (j start (1+ j)))
-		 ((eq j end) new)
-	       (set-row-major-aref new i (ROW-MAJOR-AREF seq j)))))))
-    (t
-     (type-error seq 'SEQUENCE))))
+	   (vector-from-list (sequence-to-list seq start end)
+			     (ARRAY-ELEMENT-TYPE seq)))))))
+
+(defun set-subseq (seq1 seq2 start &optional end)
+  (REPLACE seq1 seq2 (kw START1) start (kw END1) end)
+  seq2)
 
 (DEFSETF SUBSEQ (seq1 start &optional end) (seq2)
-  `(PROGN
-     (REPLACE ,seq1 ,seq2 ,(kw START1) ,start ,(kw END1) ,end)
-     ,seq2))
+  `(set-subseq ,seq1 ,seq2 ,start ,end))
 
-(defun list-to-bit-vector (list)
-  (let ((vector (make-bit-vector (length list) 0))
-	(i -1))
-    (dolist (bit list vector)
-      (setf (bref vector (incf i)) bit))))
-
-(defun* MAP (type fn &rest sequences)
-  (let ((len (apply #'min (mapcar #'LENGTH sequences)))
-	(i 0)
+(defun MAP (type fn sequence &rest sequences)
+  (let ((fn (sequence-function fn))
 	(result nil))
-    (loop
-      (when (eq i len)
-	(return-from MAP
-	  (when type
-	    (setq result (nreverse result))
-	    (subtypecase type
-	      (LIST	
-	       result)
-	      (STRING
-	       (if (null result)
-		   ""
-		   (apply #'string (mapcar #'CHAR-CODE result))))
-	      (BIT-VECTOR
-	       (list-to-bit-vector result))
-	      (VECTOR
-	       (apply #'vector 'SIMPLE-VECTOR result))
-	      (SEQUENCE
-	       result)
-	      (T
-	       (ERROR "Type specifier ~S is not a subtype of SEQUENCE."
-		      type))))))
-      (let ((item (APPLY fn (mapcar (lambda (seq) (ELT seq i)) sequences))))
-	(when type
-	  (push item result)))
-      (incf i))))
+    (scan-sequences (if type
+			(lambda (&rest args)
+			  (push (apply fn args) result)
+			  nil)
+			(lambda (&rest args)
+			  (apply fn args)
+			  nil))
+		    (cons sequence sequences))
+    (when type
+      (sequence-from-list (nreverse result) type))))
 
-(defun* MAP-INTO (result fn &rest sequences)
-  (let ((len (apply #'min (mapcar #'LENGTH (cons result sequences))))
-	(i 0))
-    (loop
-      (when (eq i len)
-	(return-from MAP-INTO result))
-      (setf (ELT result i)
-	    (APPLY fn (mapcar (lambda (seq) (ELT seq i)) sequences)))
-      (incf i))))
+(defun MAP-INTO (result fn &rest sequences)
+  (let* ((fn (sequence-function fn))
+	 (vectorp (not (listp result)))
+	 (fill-pointer-p (and vectorp (VECTORP result)
+			      (ARRAY-HAS-FILL-POINTER-P result)))
+	 (size (cond
+		 (fill-pointer-p	(ARRAY-TOTAL-SIZE result))
+		 (vectorp		(LENGTH result))))
+	 (tail result)
+	 (i 0)
+	 (store (if vectorp
+		    (lambda (&rest args)
+		      (set-row-major-aref result i (apply fn args))
+		      (setq i (1+ i))
+		      (eql i size))
+		    (lambda (&rest args)
+		      (setcar tail (apply fn args))
+		      (null (setq tail (cdr tail)))))))
+    (unless (or (null result) (eql size 0))
+      (if sequences
+	  (scan-sequences store sequences)
+	  (while (not (funcall store)))))
+    (when fill-pointer-p
+      (setf (FILL-POINTER result) i))
+    (setq nvals 1 mvals nil)
+    result))
 
-(defconst reduce-no-initial-value (make-symbol "NO-INITIAL-VALUE"))
+(cl:defun REDUCE (fn seq &KEY KEY FROM-END (START 0) END
+			      (INITIAL-VALUE nil initial-value-p))
+  (let* ((fn (sequence-function fn))
+	 (key (key-function KEY))
+	 (end (check-bounds START END (LENGTH seq)))
+	 (result INITIAL-VALUE)
+	 (step (if FROM-END
+		   (lambda (x) (setq result (funcall fn x result)))
+		   (lambda (x) (setq result (funcall fn result x))))))
+    (if (and (eq START end) (not initial-value-p))
+	(setq result (funcall fn))
+	(scan-sequence (lambda (x i)
+			 (when key
+			   (setq x (funcall key x)))
+			 (if initial-value-p
+			     (funcall step x)
+			     (setq result x
+				   initial-value-p t))
+			 nil)
+		       seq START end FROM-END))
+    (setq nvals 1 mvals nil)
+    result))
 
-(cl:defun REDUCE (fn seq &KEY (KEY #'IDENTITY) FROM-END (START 0) END
-                              (INITIAL-VALUE reduce-no-initial-value))
-  (block REDUCE
-    (let* ((key (or KEY #'IDENTITY))
-           (end (or END (LENGTH seq)))
-           (step (if FROM-END -1 1))
-           (index (if FROM-END (1- end) START))
-           (remaining (- end START))
-           (result INITIAL-VALUE))
-      (when (eq INITIAL-VALUE reduce-no-initial-value)
-        (when (zerop remaining)
-          (return-from REDUCE (cl:values (FUNCALL fn))))
-        (setq result (FUNCALL key (ELT seq index)))
-        (incf index step)
-        (decf remaining))
-      (dotimes (i remaining)
-        (let ((item (FUNCALL key (ELT seq index))))
-          (setq result (if FROM-END (FUNCALL fn item result)
-                         (FUNCALL fn result item))))
-        (incf index step))
-      (cl:values result))))
-
-(cl:defun COUNT (obj seq &KEY FROM-END TEST TEST-NOT (START 0) END KEY)
-  (when (and TEST TEST-NOT)
-    (error "error"))
-  (when TEST-NOT
-    (setq TEST (COMPLEMENT TEST-NOT)))
-  (unless TEST
-    (setq TEST (cl:function EQL)))
-  (COUNT-IF (lambda (x) (FUNCALL TEST obj x)) seq
-	    (kw FROM-END) FROM-END (kw START) START
-	    (kw END) END (kw KEY) KEY))
-
-(cl:defun COUNT-IF (predicate seq &KEY FROM-END (START 0) END KEY)
-  (unless KEY
-    (setq KEY #'IDENTITY))
-  (unless END
-    (setq END (LENGTH seq)))
+(defun count-elements (test seq from-end start end)
   (let ((n 0))
-    (if FROM-END
-	(do ((i (1- END) (1- i)))
-	    ((eq i (1- START)))
-	  (let ((elt (ELT seq i)))
-	    (when (FUNCALL predicate (FUNCALL KEY elt))
-	      (incf n))))
-	(do ((i START (1+ i)))
-	    ((eq i END))
-	  (let ((elt (ELT seq i)))
-	    (when (FUNCALL predicate (FUNCALL KEY elt))
-	      (incf n)))))
+    (scan-sequence (lambda (x i)
+		     (when (funcall test x)
+		       (setq n (1+ n)))
+		     nil)
+		   seq start (check-bounds start end (LENGTH seq)) from-end)
     n))
 
-(cl:defun COUNT-IF-NOT (predicate &REST args)
-  (apply (cl:function COUNT-IF) (COMPLEMENT predicate) args))
+(cl:defun COUNT (obj seq &KEY FROM-END TEST TEST-NOT (START 0) END KEY)
+  (count-elements (item-test obj TEST TEST-NOT KEY) seq FROM-END START END))
+
+(cl:defun COUNT-IF (predicate seq &KEY FROM-END (START 0) END KEY)
+  (count-elements (predicate-test predicate KEY) seq FROM-END START END))
+
+(cl:defun COUNT-IF-NOT (predicate seq &KEY FROM-END (START 0) END KEY)
+  (count-elements (predicate-test predicate KEY t) seq FROM-END START END))
 
 (defun LENGTH (sequence)
   (cond
@@ -242,408 +468,337 @@
     ((stringp seq)
      (reverse seq))
     ((VECTORP seq)
-     (do* ((len (LENGTH seq))
-	   (end (/ len 2))
-	   (i 0 (1+ i))
-	   (j (1- len) (1- j)))
-	  ((eq i end)
-	   seq)
-       (rotatef (AREF seq i) (AREF seq j))))
+     (let ((i 0)
+	   (j (1- (LENGTH seq))))
+       (while (< i j)
+	 (let ((x (ROW-MAJOR-AREF seq i)))
+	   (set-row-major-aref seq i (ROW-MAJOR-AREF seq j))
+	   (set-row-major-aref seq j x))
+	 (setq i (1+ i)
+	       j (1- j))))
+     seq)
     (t
      (type-error seq 'SEQUENCE))))
 
 (cl:defun SORT (sequence predicate &KEY KEY)
-  (unless KEY
-    (setq KEY #'IDENTITY))
-  (cond 
-    ((listp sequence)
-     (sort sequence (lambda (x y)
-		      (FUNCALL predicate (FUNCALL KEY x) (FUNCALL KEY y)))))
-    ((VECTORP sequence)
-     (MAP-INTO sequence
-	       #'IDENTITY
-	       (SORT (MAP 'LIST #'IDENTITY sequence) predicate (kw KEY) KEY)))
-    (t
-     (type-error sequence 'SEQUENCE))))
+  (let* ((fn (sequence-function predicate))
+	 (key (key-function KEY))
+	 (length (LENGTH sequence))
+	 (less-p (if key
+		     (lambda (x y) (funcall fn (funcall key x) (funcall key y)))
+		     fn)))
+    (prog1
+	(if (listp sequence)
+	    (sort sequence less-p)
+	    (let ((sorted (sort (sequence-to-list sequence) less-p)))
+	      (set-elements sequence 0 length (lambda () (pop sorted)))))
+      (setq nvals 1 mvals nil))))
 
+;; The host's SORT is stable.
 (fset 'STABLE-SORT (symbol-function 'SORT))
 
+(defun find-element (test seq from-end start end)
+  (let ((result nil))
+    (scan-sequence (lambda (x i)
+		     (when (funcall test x)
+		       (setq result x)
+		       t))
+		   seq start (check-bounds start end (LENGTH seq)) from-end)
+    result))
+
 (cl:defun FIND (obj seq &KEY FROM-END TEST TEST-NOT (START 0) END KEY)
-  (unless KEY
-    (setq KEY #'IDENTITY))
-  (when (and TEST TEST-NOT)
-    (error "error"))
-  (when TEST-NOT
-    (setq TEST (COMPLEMENT TEST-NOT)))
-  (unless TEST
-    (setq TEST (cl:function EQL)))
-  (FIND-IF (lambda (x) (FUNCALL TEST obj x)) seq
-	   (kw FROM-END) FROM-END (kw START) START
-	   (kw END) END (kw KEY) KEY))
+  (find-element (item-test obj TEST TEST-NOT KEY) seq FROM-END START END))
 
 (cl:defun FIND-IF (predicate seq &KEY FROM-END (START 0) END KEY)
-  (unless KEY
-    (setq KEY #'IDENTITY))
-  (let ((len (LENGTH seq)))
-    (unless END
-      (setq END len))
-    (catch 'FIND
-      (if FROM-END
-	  (do ((i (1- END) (1- i)))
-	      ((eq i -1))
-	    (let ((elt (ELT seq i)))
-	      (when (FUNCALL predicate (FUNCALL KEY elt))
-		(throw 'FIND elt))))
-	  (do ((i START (1+ i)))
-	      ((eq i END))
-	    (let ((elt (ELT seq i)))
-	      (when (FUNCALL predicate (FUNCALL KEY elt))
-		(throw 'FIND elt)))))
-      nil)))
+  (find-element (predicate-test predicate KEY) seq FROM-END START END))
 
-(cl:defun FIND-IF-NOT (predicate &REST args)
-  (apply (cl:function FIND-IF) (COMPLEMENT predicate) args))
+(cl:defun FIND-IF-NOT (predicate seq &KEY FROM-END (START 0) END KEY)
+  (find-element (predicate-test predicate KEY t) seq FROM-END START END))
+
+(defun element-position (test seq from-end start end)
+  (scan-sequence (lambda (x i) (and (funcall test x) i))
+		 seq start (check-bounds start end (LENGTH seq)) from-end))
 
 (cl:defun POSITION (obj seq &KEY FROM-END TEST TEST-NOT (START 0) END KEY)
-  (unless KEY
-    (setq KEY #'IDENTITY))
-  (when (and TEST TEST-NOT)
-    (error "error"))
-  (when TEST-NOT
-    (setq TEST (COMPLEMENT TEST-NOT)))
-  (unless TEST
-    (setq TEST (cl:function EQL)))
-  (POSITION-IF (lambda (x) (FUNCALL TEST obj x)) seq
-	       (kw FROM-END) FROM-END (kw START) START
-	       (kw END) END (kw KEY) KEY))
+  (element-position (item-test obj TEST TEST-NOT KEY) seq FROM-END START END))
 
 (cl:defun POSITION-IF (predicate seq &KEY FROM-END (START 0) END KEY)
-  (unless KEY
-    (setq KEY #'IDENTITY))
-  (let ((len (LENGTH seq)))
-    (unless END
-      (setq END len))
-    (catch 'POSITION
-      (if FROM-END
-	  (do ((i (1- END) (1- i)))
-	      ((eq i -1))
-	    (when (FUNCALL predicate (FUNCALL KEY (ELT seq i)))
-	      (throw 'POSITION i)))
-	  (do ((i START (1+ i)))
-	      ((eq i END))
-	    (when (FUNCALL predicate (FUNCALL KEY (ELT seq i)))
-	      (throw 'POSITION i))))
-      nil)))
+  (element-position (predicate-test predicate KEY) seq FROM-END START END))
 
-(cl:defun POSITION-IF-NOT (predicate &REST args)
-  (apply (cl:function POSITION-IF) (COMPLEMENT predicate) args))
+(cl:defun POSITION-IF-NOT (predicate seq &KEY FROM-END (START 0) END KEY)
+  (element-position (predicate-test predicate KEY t) seq FROM-END START END))
 
-(defun subseq-p (seq1 start1 end1 seq2 start2 end2 TEST KEY)
-  (catch 'subseq-p
-    (do ((i start1 (1+ i))
-	 (j start2 (1+ j)))
-	((or (eq i end1) (eq j end2))
-	 (eq i end1))
-      (unless (FUNCALL TEST (FUNCALL KEY (ELT seq1 i))
-		            (FUNCALL KEY (ELT seq2 j)))
-	(throw 'subseq-p nil)))))
+(defun element-comparison (test test-not key)
+  "A function that tells whether an element of a sequence matches an
+element of another."
+  (let ((fn (comparison test test-not))
+	(key (key-function key)))
+    (if key
+	(lambda (x y) (funcall fn (funcall key x) (funcall key y)))
+	fn)))
+
+(defun matching-length (match list1 list2)
+  "The number of elements at the start of LIST1 that match those of LIST2."
+  (let ((n 0))
+    (while (and list1 list2 (funcall match (pop list1) (pop list2)))
+      (setq n (1+ n)))
+    (setq nvals 1 mvals nil)
+    n))
 
 (cl:defun SEARCH (seq1 seq2 &KEY FROM-END TEST TEST-NOT KEY
 		                 (START1 0) (START2 0) END1 END2)
-  (unless KEY
-    (setq KEY #'IDENTITY))
-  (when (and TEST TEST-NOT)
-    (error "error"))
-  (when TEST-NOT
-    (setq TEST (COMPLEMENT TEST-NOT)))
-  (unless TEST
-    (setq TEST #'EQL))
-  (unless END1
-    (setq END1 (LENGTH seq1)))
-  (unless END2
-    (setq END2 (LENGTH seq2)))
-  (catch 'SEARCH
-    (if FROM-END
-	(do ((i (1- END2) (1- i)))
-	    ((minusp i))
-	  (when (subseq-p seq1 START1 END1 seq2 i END2 TEST KEY)
-	    (throw 'SEARCH i)))
-	(do ((i START2 (1+ i)))
-	    ((> (+ i (- END1 START1)) END2))
-	  (when (subseq-p seq1 START1 END1 seq2 i END2 TEST KEY)
-	    (throw 'SEARCH i))))
-    nil))
+  (let* ((match (element-comparison TEST TEST-NOT KEY))
+	 (pattern (sequence-to-list seq1 START1 END1))
+	 (list (sequence-to-list seq2 START2 END2))
+	 (length (LENGTH pattern))
+	 (last-start (+ START2 (- (LENGTH list) length)))
+	 (i START2)
+	 (result nil))
+    (while (and (<= i last-start) (or FROM-END (null result)))
+      (when (eq (matching-length match pattern list) length)
+	(setq result i))
+      (setq i (1+ i))
+      (pop list))
+    result))
 
 (cl:defun MISMATCH (seq1 seq2 &KEY FROM-END TEST TEST-NOT KEY
 				   (START1 0) (START2 0) END1 END2)
-  (unless KEY
-    (setq KEY #'IDENTITY))
-  (when (and TEST TEST-NOT)
-    (error "error"))
-  (when TEST-NOT
-    (setq TEST (COMPLEMENT TEST-NOT)))
-  (unless TEST
-    (setq TEST #'EQL))
-  (unless END1
-    (setq END1 (LENGTH seq1)))
-  (unless END2
-    (setq END2 (LENGTH seq2)))
-  (catch 'MISMATCH
-    (if FROM-END
-	(do ((i (1- END1) (1- i))
-	     (j (1- END2) (1- j)))
-	    ((or (< i START1) (< j START2))
-	     (unless (and (< i START1) (< j START2)) i))
-	  (unless (FUNCALL TEST (FUNCALL KEY (ELT seq1 i))
-				(FUNCALL KEY (ELT seq2 j)))
-	    (throw 'MISMATCH i)))
-	(do ((i START1 (1+ i))
-	     (j START2 (1+ j)))
-	    ((or (eq i END1) (eq j END2))
-	     (unless (and (eq i END1) (eq j END2)) i))
-	  (unless (FUNCALL TEST (FUNCALL KEY (ELT seq1 i))
-				(FUNCALL KEY (ELT seq2 j)))
-	    (throw 'MISMATCH i))))))
+  (let* ((match (element-comparison TEST TEST-NOT KEY))
+	 (list1 (sequence-to-list seq1 START1 END1))
+	 (list2 (sequence-to-list seq2 START2 END2))
+	 (length1 (length list1))
+	 (n (if FROM-END
+		(matching-length match (reverse list1) (reverse list2))
+		(matching-length match list1 list2))))
+    (cond
+      ((and (eq n length1) (eq n (length list2)))	nil)
+      (FROM-END						(+ START1 (- length1 n)))
+      (t						(+ START1 n)))))
 
 (cl:defun REPLACE (seq1 seq2 &KEY (START1 0) (START2 0) END1 END2)
-  (unless END1
-    (setq END1 (LENGTH seq1)))
-  (unless END2
-    (setq END2 (LENGTH seq2)))
-  (do ((i START1 (1+ i))
-       (j START2 (1+ j)))
-      ((or (eq i END1) (eq j END2)))
-    (setf (ELT seq1 i) (ELT seq2 j)))
+  (setq END1 (check-bounds START1 END1 (LENGTH seq1))
+	END2 (check-bounds START2 END2 (LENGTH seq2)))
+  (let ((n (min (- END1 START1) (- END2 START2))))
+    (if (and (stringp seq1) (stringp seq2) (not (eq seq1 seq2)))
+	(while (< 0 n)
+	  (aset seq1 START1 (aref seq2 START2))
+	  (setq START1 (1+ START1)
+		START2 (1+ START2)
+		n (1- n)))
+	(let ((list (sequence-to-list seq2 START2 (+ START2 n))))
+	  ;; The regions may overlap.
+	  (when (and (consp seq2) (eq seq1 seq2))
+	    (setq list (copy-sequence list)))
+	  (set-elements seq1 START1 (+ START1 n) (lambda () (pop list))))))
   seq1)
+
+(defun substitute-elements (new test seq start end count from-end)
+  "Replace elements of SEQ in place."
+  (setq end (check-bounds start end (LENGTH seq))
+	count (check-count count))
+  (let ((tails nil))
+    (when (consp seq)
+      (let ((tail (nthcdr start seq)))
+	(if from-end
+	    (dotimes (_ (- end start))
+	      (push tail tails)
+	      (pop tail))
+	    (setq tails tail))))
+    (unless (eql count 0)
+      (scan-sequence (lambda (x i)
+		       (prog1
+			   (when (funcall test x)
+			     (cond
+			       ((not (consp seq))
+				(set-row-major-aref seq i new))
+			       (from-end
+				(setcar (car tails) new))
+			       (t
+				(setcar tails new)))
+			     (and count
+				  (eq 0 (setq count (1- count)))))
+			 (pop tails)))
+		     seq start end from-end)))
+  seq)
 
 (cl:defun NSUBSTITUTE (new old seq &KEY FROM-END TEST TEST-NOT (START 0) END
 					COUNT KEY)
-  (unless KEY
-    (setq KEY #'IDENTITY))
-  (when (and TEST TEST-NOT)
-    (ERROR 'ERROR))
-  (when TEST-NOT
-    (setq TEST (COMPLEMENT TEST-NOT)))
-  (unless TEST
-    (setq TEST #'EQL))
-  (NSUBSTITUTE-IF new (lambda (x) (FUNCALL TEST old x)) seq
-		  (kw FROM-END) FROM-END (kw START) START
-		  (kw END) END (kw COUNT) COUNT (kw KEY) KEY))
+  (substitute-elements new (item-test old TEST TEST-NOT KEY) seq
+		       START END COUNT FROM-END))
 
-(cl:defun NSUBSTITUTE-IF (obj predicate seq &KEY FROM-END (START 0) END COUNT
+(cl:defun NSUBSTITUTE-IF (new predicate seq &KEY FROM-END (START 0) END COUNT
 						 KEY)
-  (unless KEY
-    (setq KEY #'IDENTITY))
-  (unless END
-    (setq END (LENGTH seq)))
-  (if FROM-END
-      (do ((i (1- END) (1- i)))
-	  ((or (minusp i) (and COUNT (<= COUNT 0))))
-	(when (FUNCALL predicate (FUNCALL KEY (ELT seq i)))
-	  (setf (ELT seq i) obj))
-	(when COUNT (decf COUNT)))
-      (do ((i START (1+ i)))
-	  ((or (eq i END) (and COUNT (<= COUNT 0))))
-	(when (FUNCALL predicate (FUNCALL KEY (ELT seq i)))
-	  (setf (ELT seq i) obj))
-	(when COUNT (decf COUNT))))
-  seq)
+  (substitute-elements new (predicate-test predicate KEY) seq
+		       START END COUNT FROM-END))
 
-(cl:defun NSUBSTITUTE-IF-NOT (predicate &REST args)
-  (apply (cl:function NSUBSTITUTE-IF) (COMPLEMENT predicate) args))
+(cl:defun NSUBSTITUTE-IF-NOT (new predicate seq &KEY FROM-END (START 0) END
+						     COUNT KEY)
+  (substitute-elements new (predicate-test predicate KEY t) seq
+		       START END COUNT FROM-END))
 
-(cl:defun SUBSTITUTE (new old seq &REST keys)
-  (apply (cl:function NSUBSTITUTE) new old (COPY-SEQ seq) keys))
+(cl:defun SUBSTITUTE (new old seq &KEY FROM-END TEST TEST-NOT (START 0) END
+				       COUNT KEY)
+  (substitute-elements new (item-test old TEST TEST-NOT KEY) (COPY-SEQ seq)
+		       START END COUNT FROM-END))
 
-(cl:defun SUBSTITUTE-IF (obj predicate seq &REST keys)
-  (apply (cl:function NSUBSTITUTE-IF) obj predicate (COPY-SEQ seq) keys))
+(cl:defun SUBSTITUTE-IF (new predicate seq &KEY FROM-END (START 0) END COUNT
+						KEY)
+  (substitute-elements new (predicate-test predicate KEY) (COPY-SEQ seq)
+		       START END COUNT FROM-END))
 
-(cl:defun SUBSTITUTE-IF-NOT (obj predicate seq &REST keys)
-  (apply (cl:function NSUBSTITUTE-IF)
-	 obj (COMPLEMENT predicate) (COPY-SEQ seq) keys))
+(cl:defun SUBSTITUTE-IF-NOT (new predicate seq &KEY FROM-END (START 0) END
+						    COUNT KEY)
+  (substitute-elements new (predicate-test predicate KEY t) (COPY-SEQ seq)
+		       START END COUNT FROM-END))
 
 (defun CONCATENATE (type &rest sequences)
-  (subtypecase type
-    (nil
-     (ERROR "Can't concatenate to type nil."))
-    (LIST
-     (let ((result nil))
-       (dolist (seq sequences (nreverse result))
-	 (dosequence (x seq)
-           (push x result)))))
-    (STRING
-     (let ((string (make-string (reduce #'+ (mapcar #'LENGTH sequences)) 0))
-	   (i -1))
-       (dolist (seq sequences)
-	 (dosequence (x seq)
-	   (aset string (incf i) (CHAR-CODE x))))
-       string))
-    (BIT-VECTOR
-     (let ((vector (make-bit-vector (reduce #'+ (mapcar #'LENGTH sequences)) 0))
-	   (i -1))
-       (dolist (seq sequences)
-	 (dosequence (x seq)
-	   (setf (bref vector (incf i)) x)))
-       vector))
-    (VECTOR
-     (let ((vector (make-vector (1+ (reduce #'+ (mapcar #'LENGTH sequences)))
-				'SIMPLE-VECTOR))
-	   (i 0))
-       (dolist (seq sequences)
-	 (dosequence (x seq)
-	   (aset vector (incf i) x)))
-       vector))
-    (T
-     (ERROR "~S is not a recognizable subtype of LIST or VECTOR." type))))
+  (sequence-from-list (apply #'append
+			     (nconc (mapcar (lambda (seq)
+					      (if (consp seq)
+						  seq
+						  (sequence-to-list seq)))
+					    sequences)
+				    (list nil)))
+		      type))
 
 (cl:defun MERGE (type seq1 seq2 predicate &KEY KEY)
-  (unless KEY
-    (setq KEY #'IDENTITY))
-  (let* ((len1 (LENGTH seq1))
-	 (len2 (LENGTH seq2))
-	 (len (+ len1 len2))
-	 (result (subtypecase type
-		   (nil		(ERROR "Can't merge to type nil."))
-		   (LIST	(make-list len nil))
-		   (STRING	(make-string len 0))
-		   (BIT-VECTOR	(make-bit-vector len 0))
-		   (VECTOR	(make-vector (1+ len) 'SIMPLE-VECTOR))
-		   (T		(type-error type '(MEMBER LIST VECTOR))))))
-    (do ((i 0 (1+ i))
-	 (j 0)
-	 (k 0))
-	((= i len))
-      (setf (ELT result i)
-	    (if (or (eq j len1)
-		    (and (not (eq k len2))
-			 (FUNCALL predicate (FUNCALL KEY (ELT seq2 k))
-				            (FUNCALL KEY (ELT seq1 j)))))
-		(prog1 (ELT seq2 k) (incf k))
-		(prog1 (ELT seq1 j) (incf j)))))
-    result))
+  (let* ((fn (sequence-function predicate))
+	 (key (key-function KEY))
+	 (list1 (sequence-to-list seq1))
+	 (list2 (sequence-to-list seq2))
+	 (result nil))
+    (while (and list1 list2)
+      (push (if (if key
+		    (funcall fn (funcall key (car list2))
+			        (funcall key (car list1)))
+		    (funcall fn (car list2) (car list1)))
+		(pop list2)
+		(pop list1))
+	    result))
+    ;; Copy the rest of the lists, in case the caller modifies them.
+    (setq result (nconc (nreverse result)
+			(copy-sequence list1) (copy-sequence list2)))
+    (setq nvals 1 mvals nil)
+    (sequence-from-list result type)))
+
+(defun remove-elements (test seq start end count from-end)
+  (let* ((list (sequence-to-list seq))
+	 (length (length list))
+	 (i 0)
+	 (kept nil))
+    (setq end (check-bounds start end length)
+	  count (check-count count)
+	  from-end (and count from-end))
+    (when from-end
+      (setq list (reverse list))
+      (psetq start (- length end)
+	     end (- length start)))
+    (while list
+      (let ((x (pop list)))
+	(if (and (<= start i) (< i end)
+		 (not (eq count 0))
+		 (funcall test x))
+	    (when count
+	      (setq count (1- count)))
+	    (push x kept)))
+      (setq i (1+ i)))
+    (setq nvals 1 mvals nil)
+    (unless from-end
+      (setq kept (nreverse kept)))
+    (cond
+      ((listp seq)			kept)
+      ;; Nothing was removed.
+      ((eq (length kept) length)	seq)
+      (t				(vector-from-list
+					 kept (ARRAY-ELEMENT-TYPE seq))))))
 
 (cl:defun REMOVE (obj seq &KEY FROM-END TEST TEST-NOT (START 0) END COUNT KEY)
-  (when (and TEST TEST-NOT)
-    (error "error"))
-  (when TEST-NOT
-    (setq TEST (COMPLEMENT TEST-NOT)))
-  (unless TEST
-    (setq TEST #'EQL))
-  (REMOVE-IF (lambda (x) (FUNCALL TEST obj x)) seq (kw FROM-END) FROM-END
-	     (kw START) START (kw END) END (kw COUNT) COUNT (kw KEY) KEY))
+  (remove-elements (item-test obj TEST TEST-NOT KEY) seq
+		   START END COUNT FROM-END))
 
 (cl:defun REMOVE-IF (predicate seq &KEY FROM-END (START 0) END COUNT KEY)
-  (let* ((vectorp (VECTORP seq))
-         (length (LENGTH seq))
-         (end (or END length))
-         (key (or KEY #'IDENTITY))
-         (kept nil))
-    (unless (and (integerp START) (integerp end) (<= 0 START end length))
-      (ERROR 'TYPE-ERROR))
-    (when (and COUNT (not (INTEGERP COUNT)))
-      (type-error COUNT 'INTEGER))
-    (cl-flet ((visit (element index)
-                (if (and (<= START index) (< index end)
-                         (or (null COUNT) (PLUSP COUNT))
-                         (FUNCALL predicate (FUNCALL key element)))
-                    (when COUNT (setq COUNT (cl:1- COUNT)))
-                  (push element kept))))
-      (if vectorp
-          (dotimes (step length)
-            (let ((index (if FROM-END (- length step 1) step)))
-              (visit (AREF seq index) index)))
-        (let ((index (if FROM-END (1- length) 0))
-              (step (if FROM-END -1 1)))
-          (dolist (element (if FROM-END (reverse seq) seq))
-            (visit element index)
-            (setq index (+ index step))))))
-    (unless FROM-END (setq kept (nreverse kept)))
-    (if vectorp
-        (MAKE-ARRAY (length kept) (kw ELEMENT-TYPE) (ARRAY-ELEMENT-TYPE seq)
-                                  (kw INITIAL-CONTENTS) kept)
-      kept)))
+  (remove-elements (predicate-test predicate KEY) seq
+		   START END COUNT FROM-END))
 
-(cl:defun REMOVE-IF-NOT (predicate &REST args)
-  ;;(apply (cl:function REMOVE-IF) (COMPLEMENT predicate) args))
-  (apply #'REMOVE-IF (COMPLEMENT predicate) args))
+(cl:defun REMOVE-IF-NOT (predicate seq &KEY FROM-END (START 0) END COUNT KEY)
+  (remove-elements (predicate-test predicate KEY t) seq
+		   START END COUNT FROM-END))
+
+(defun delete-elements (test seq start end count from-end)
+  (if (or (atom seq) (and count from-end))
+      (remove-elements test seq start end count from-end)
+      (setq end (check-bounds start end (length seq))
+	    count (check-count count))
+      (let* ((head (cons nil seq))
+	     (last (nthcdr start head)))
+	(dotimes (_ (- end start))
+	  (cond
+	    ((and (not (eq count 0))
+		  (funcall test (cadr last)))
+	     (setcdr last (cddr last))
+	     (when count
+	       (setq count (1- count))))
+	    (t
+	     (pop last))))
+	(setq nvals 1 mvals nil)
+	(cdr head))))
 
 (cl:defun DELETE (obj seq &KEY FROM-END TEST TEST-NOT (START 0) END COUNT KEY)
-  (when (and TEST TEST-NOT)
-    (error "error"))
-  (when TEST-NOT
-    (setq TEST (COMPLEMENT TEST-NOT)))
-  (unless TEST
-    (setq TEST #'EQL))
-  (DELETE-IF (lambda (x) (FUNCALL TEST obj x)) seq (kw FROM-END) FROM-END
-	     (kw START) START (kw END) END (kw COUNT) COUNT (kw KEY) KEY))
-
-(defun list-delete (predicate list end count key)
-  (cond
-    ((or (null list) (zerop end) (when count (zerop count)))
-     nil)
-    ((FUNCALL predicate (FUNCALL key (first list)))
-     (let ((rest (list-delete predicate (rest list) (1- end)
-			      (when count (1- count)) key)))
-       (if (null rest)
-	   nil
-	 (RPLACA list (car rest))
-	 (RPLACD list (cdr rest)))))
-    (t
-     (RPLACD list (list-delete predicate (rest list) (1- end) count key)))))
+  (delete-elements (item-test obj TEST TEST-NOT KEY) seq
+		   START END COUNT FROM-END))
 
 (cl:defun DELETE-IF (predicate seq &KEY FROM-END (START 0) END COUNT KEY)
-  (cond
-    ((listp seq)
-     (progn
-       (unless KEY
-	 (setq KEY #'IDENTITY))
-       (if FROM-END
-	   (REMOVE-IF predicate seq (kw FROM-END) FROM-END (kw KEY) KEY
-		      (kw START) START (kw END) END (kw COUNT) COUNT)
-	   (list-delete predicate (nthcdr START seq) (or END (LENGTH seq))
-			COUNT KEY))))
-    ((VECTORP seq)
-     (if (ARRAY-HAS-FILL-POINTER-P seq)
-	 (ERROR "DELETE-IF not implemented for vectors with fill pointers.")
-	 (REMOVE-IF predicate seq (kw FROM-END) FROM-END (kw KEY) KEY
-		    (kw START) START (kw END) END (kw COUNT) COUNT)))
-    (t
-     (type-error seq 'SEQUENCE))))
+  (delete-elements (predicate-test predicate KEY) seq
+		   START END COUNT FROM-END))
 
-(cl:defun DELETE-IF-NOT (predicate &REST args)
-  (apply (cl:function DELETE-IF) (COMPLEMENT predicate) args))
+(cl:defun DELETE-IF-NOT (predicate seq &KEY FROM-END (START 0) END COUNT KEY)
+  (delete-elements (predicate-test predicate KEY t) seq
+		   START END COUNT FROM-END))
 
 (cl:defun REMOVE-DUPLICATES (seq &KEY FROM-END TEST TEST-NOT (START 0) END KEY)
-  (unless KEY
-    (setq KEY #'IDENTITY))
-  (when (and TEST TEST-NOT)
-    (error "error"))
-  (when TEST-NOT
-    (setq TEST (COMPLEMENT TEST-NOT)))
-  (unless TEST
-    (setq TEST #'EQL))
-  (let ((i START))
-    (REMOVE-IF (lambda (x)
-		 (POSITION x seq (kw TEST) TEST (kw KEY) KEY
-				 (kw START) (incf i) (kw FROM-END) FROM-END))
-	       seq (kw KEY) KEY (kw START) START (kw END) END)))
+  (let* ((list (sequence-to-list seq))
+	 (length (length list))
+	 (end (check-bounds START END length))
+	 (fn (comparison TEST TEST-NOT))
+	 (key (key-function KEY))
+	 (keys (sequence-to-list list START end))
+	 (kept nil)
+	 (i 0))
+    (when key
+      (setq keys (mapcar key keys)))
+    ;; An element is removed when it matches one of those still in KEYS.
+    ;; The test's first argument is the element that comes first in SEQ.
+    (when FROM-END
+      (setq list (reverse list)
+	    keys (reverse keys))
+      (psetq START (- length end)
+	     end (- length START)))
+    (dolist (x list)
+      (unless (and (<= START i) (< i end)
+		   (let ((item (pop keys)))
+		     (if (compared-by-eq-p item TEST TEST-NOT)
+			 (memq item keys)
+			 (let ((tail keys))
+			   (while (and tail
+				       (not (if FROM-END
+						(funcall fn (car tail) item)
+						(funcall fn item (car tail)))))
+			     (pop tail))
+			   tail))))
+	(push x kept))
+      (setq i (1+ i)))
+    (setq nvals 1 mvals nil)
+    (unless FROM-END
+      (setq kept (nreverse kept)))
+    (cond
+      ((listp seq)			kept)
+      ((eq (length kept) length)	seq)
+      (t				(vector-from-list
+					 kept (ARRAY-ELEMENT-TYPE seq))))))
 
-(cl:defun DELETE-DUPLICATES (seq &KEY FROM-END TEST TEST-NOT (START 0) END KEY)
-  (unless KEY
-    (setq KEY #'IDENTITY))
-  (when (and TEST TEST-NOT)
-    (error "error"))
-  (when TEST-NOT
-    (setq TEST (COMPLEMENT TEST-NOT)))
-  (unless TEST
-    (setq TEST #'EQL))
-  (let ((i START))
-    (DELETE-IF (lambda (x)
-		 (POSITION x seq (kw TEST) TEST (kw KEY) KEY
-				 (kw START) (incf i) (kw FROM-END) FROM-END))
-	       seq (kw KEY) KEY (kw START) START (kw END) END)))
+(fset 'DELETE-DUPLICATES (symbol-function 'REMOVE-DUPLICATES))
 
-
+
 
 (defmacro* dovector ((var vector &optional result) &body body)
   (with-gensyms (i len vec)
