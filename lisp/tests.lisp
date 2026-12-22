@@ -687,6 +687,13 @@
           (equalp a #2a((1 2) (4 5) (0 0)))))
   (#t #t))
 
+(deftest "upgraded array element types"
+  (mapcar #'upgraded-array-element-type
+          '((integer 0 1) (integer (0) (1)) (unsigned-byte 1) (mod 3) fixnum
+            (integer 0) standard-char (member 0 1) symbol (eql #\a)
+            single-float nil))
+  (bit nil bit t t t character bit t character t nil))
+
 (deftest "bit operations"
   (list (bit-and #*0011 #*0101) (bit-andc1 #*0011 #*0101)
         (bit-andc2 #*0011 #*0101) (bit-eqv #*0011 #*0101)

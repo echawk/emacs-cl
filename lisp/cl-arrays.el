@@ -563,13 +563,41 @@ elements of ARRAY, disregarding any fill pointer, or nil if there's none."
     (CHARACTER		'CHARACTER)
     ((T)		'T)
     (t
-     (cl:values
-      (cond
-	((eq type star)		(type-error type 'type-specifier))
-	((SUBTYPEP type nil)	nil)
-	((SUBTYPEP type 'BIT)	'BIT)
-	((SUBTYPEP type 'CHARACTER) 'CHARACTER)
-	(t			'T))))))
+     (when (eq type star)
+       (type-error type 'type-specifier))
+     (cl:values (upgrade-element-type (expand-type type env))))))
+
+(defun upgrade-element-type (type)
+  ;; SUBTYPEP is slow, so avoid it for the most common types.
+  (case (if (consp type) (first type) type)
+    ((nil)
+     nil)
+    (CHARACTER
+     'CHARACTER)
+    ((SYMBOL LIST CONS NULL FUNCTION NUMBER REAL RATIONAL FLOAT
+      SHORT-FLOAT SINGLE-FLOAT DOUBLE-FLOAT LONG-FLOAT COMPLEX T)
+     'T)
+    (INTEGER
+     (upgrade-integer-type (if (consp type) (rest type) nil)))
+    (t
+     (cond
+       ((SUBTYPEP type nil)		nil)
+       ((SUBTYPEP type 'BIT)		'BIT)
+       ((SUBTYPEP type 'CHARACTER)	'CHARACTER)
+       (t				'T)))))
+
+(defun upgrade-integer-type (bounds)
+  (let ((low (if bounds (first bounds) star))
+	(high (if (rest bounds) (second bounds) star)))
+    (when (consp low)
+      (setq low (1+ (first low))))
+    (when (consp high)
+      (setq high (1- (first high))))
+    (cond
+      ((or (eq low star) (eq high star))	'T)
+      ((> low high)				nil)
+      ((and (>= low 0) (<= high 1))		'BIT)
+      (t					'T))))
 
 (DEFCONSTANT ARRAY-DIMENSION-LIMIT (/ MOST-POSITIVE-FIXNUM 10))
 (DEFCONSTANT ARRAY-RANK-LIMIT 100) ;(/ MOST-POSITIVE-FIXNUM 10))
