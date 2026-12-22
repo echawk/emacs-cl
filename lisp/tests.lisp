@@ -1493,6 +1493,28 @@
   (#t #t nil character "bc
 DONE" #t nil :closed))
 
+(deftest "SHADOW creates a symbol even when the name is inherited"
+  (let ((package (make-package (symbol-name (gensym "SHADOW-TEST")) :use '("CL"))))
+    (shadow '(#:car "CDR") package)
+    (list (eq (find-symbol "CAR" package) 'car)
+          (nth-value 1 (find-symbol "CDR" package))
+          (length (package-shadowing-symbols package))
+          (eq (find-symbol "CONS" package) 'cons)))
+  (nil :internal 2 #t))
+
+(deftest "logical pathnames parse, print, merge and translate"
+  (progn
+    (setf (logical-pathname-translations "emcltest")
+          '(("CODE;**;*.*" "/src/**/") ("**;*.*" "/other/")))
+    (list (namestring (pathname "EMCLTEST:code;sub;file.lisp"))
+          (namestring (translate-logical-pathname "emcltest:code;sub;file.lisp"))
+          (namestring (translate-logical-pathname "emcltest:doc;a.txt"))
+          (typep (pathname "emcltest:a") 'logical-pathname)
+          (typep (pathname "nohost:a") 'logical-pathname)
+          (pathname-directory "emcltest:;a;b.c")))
+  ("EMCLTEST:CODE;SUB;FILE.LISP" "/src/sub/file.lisp" "/other/a.txt" #t nil
+   (:relative "A")))
+
 (format t "~&~@
   All tests completed.~@
   ~@

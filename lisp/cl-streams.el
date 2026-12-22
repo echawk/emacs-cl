@@ -325,7 +325,7 @@
 (cl:defun OPEN (filespec &KEY (DIRECTION (kw INPUT)) (ELEMENT-TYPE 'CHARACTER)
 		              IF-EXISTS IF-DOES-NOT-EXIST
 			      (EXTERNAL-FORMAT (kw DEFAULT)))
-  (setq filespec (NAMESTRING (MERGE-PATHNAMES filespec)))
+  (setq filespec (NAMESTRING (physical-pathname filespec)))
   (mk-FILE-STREAM
    (kw direction) DIRECTION
    (kw filename) filespec

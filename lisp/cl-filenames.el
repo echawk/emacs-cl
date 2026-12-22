@@ -12,7 +12,6 @@
     ((PATHNAMEP pathspec)
      pathspec)
     ((STRINGP pathspec)
-     ;; TODO: parse logical pathnames
      (cl:values (PARSE-NAMESTRING pathspec)))
     ((STREAMP pathspec)
      (PATHNAME (FILE-STREAM-filename pathspec)))
@@ -37,7 +36,10 @@
                 ((eq DIRECTORY (kw WILD)) (list (kw ABSOLUTE) (kw WILD-INFERIORS)))
                 ((STRINGP DIRECTORY) (list (kw ABSOLUTE) DIRECTORY))
                 (t DIRECTORY)))
-    (mkpathname (if (eq HOST not-found) (PATHNAME-HOST default) HOST)
+    (when (eq HOST not-found)
+      (setq HOST (PATHNAME-HOST default)))
+    (funcall (if (logical-host-p HOST) #'mklogpathname #'mkpathname)
+                HOST
                 (if (eq DEVICE not-found) (PATHNAME-DEVICE default) DEVICE)
                 DIRECTORY
                 (if (eq NAME not-found) (PATHNAME-NAME default) NAME)
@@ -67,18 +69,154 @@
 (defun PATHNAME-VERSION (pathname-designator)
   (pathname-version (PATHNAME pathname-designator)))
 
-;;; TODO: LOAD-LOGICAL-PATHNAME-TRANSLATIONS
+;;; Logical hosts are strings compared without regard to case.
+(defvar *logical-pathname-translations* (make-hash-table :test #'equal))
 
-(defvar *logical-pathname-translations* (make-hash-table))
+(defun logical-host-name (host)
+  (el-string (STRING-UPCASE host)))
+
+(defun logical-host-p (host)
+  (and (STRINGP host)
+       (not (eq (gethash (logical-host-name host)
+			 *logical-pathname-translations* not-found)
+		not-found))))
 
 (defun LOGICAL-PATHNAME-TRANSLATIONS (host)
-  (gethash host *logical-pathname-translations*))
+  (unless (logical-host-p host)
+    (ERROR 'SIMPLE-TYPE-ERROR (kw DATUM) host (kw EXPECTED-TYPE) 'STRING
+	   (kw FORMAT-CONTROL) "~S is not a logical host."
+	   (kw FORMAT-ARGUMENTS) (list host)))
+  (gethash (logical-host-name host) *logical-pathname-translations*))
 
-(defsetf LOGICAL-PATHNAME-TRANSLATIONS (host) (trans)
-  `(puthash ,host ,trans *logical-pathname-translations*))
+(defun set-logical-pathname-translations (host translations)
+  (let ((name (logical-host-name host)))
+    ;; Define the host first so its own patterns parse as logical pathnames.
+    (unless (logical-host-p name)
+      (puthash name nil *logical-pathname-translations*))
+    (puthash name
+	     (mapcar (lambda (translation)
+		       (list (let ((from (first translation)))
+			       (if (STRINGP from)
+				   (cl:values (parse-logical-namestring from name))
+				 from))
+			     (PATHNAME (second translation))))
+		     translations)
+	     *logical-pathname-translations*))
+  translations)
+
+(defsetf LOGICAL-PATHNAME-TRANSLATIONS set-logical-pathname-translations)
 
 (DEFSETF LOGICAL-PATHNAME-TRANSLATIONS (host) (trans)
-  `(puthash ,host ,trans *logical-pathname-translations*))
+  `(set-logical-pathname-translations ,host ,trans))
+
+(defun LOAD-LOGICAL-PATHNAME-TRANSLATIONS (host)
+  (if (logical-host-p host)
+      nil
+    (ERROR "No translations are known for the logical host ~S" host)))
+
+(defun logical-namestring-host (string)
+  "Return the logical host that prefixes STRING, or nil."
+  (let ((colon (string-match ":" string)))
+    (when colon
+      (let ((host (logical-host-name (substring string 0 colon))))
+	(when (logical-host-p host)
+	  host)))))
+
+(defun logical-component (string)
+  (cond
+    ((equal string "") nil)
+    ((equal string "*") (kw WILD))
+    ((equal string "**") (kw WILD-INFERIORS))
+    (t (upcase string))))
+
+(defun parse-logical-namestring (string &optional host)
+  "Parse a logical STRING, using HOST when it doesn't name one."
+  (let ((prefix (logical-namestring-host string)))
+    (when prefix
+      (when (and host (not (equal prefix (logical-host-name host))))
+	(ERROR "The logical host of ~S is not ~S" string host))
+      (setq host prefix
+	    string (substring string (1+ (string-match ":" string)))))
+    (when (string-match "[^-A-Za-z0-9*;.]" string)
+      (ERROR 'PARSE-ERROR))
+    (let* ((parts (split-string string ";"))
+	   (file (split-string (car (last parts)) "\\."))
+	   (directory (butlast parts))
+	   (version (third file)))
+      (when (> (length file) 3)
+	(ERROR 'PARSE-ERROR))
+      (mklogpathname
+       (logical-host-name host) (kw UNSPECIFIC)
+       (cond
+	 ((equal (first directory) "")
+	  (cons (kw RELATIVE) (mapcar #'logical-component (rest directory))))
+	 (t
+	  (cons (kw ABSOLUTE) (mapcar #'logical-component directory))))
+       (logical-component (first file))
+       (and (rest file) (logical-component (second file)))
+       (cond
+	 ((or (null version) (equal version "")) nil)
+	 ((equal version "*") (kw WILD))
+	 ((equal (upcase version) "NEWEST") (kw NEWEST))
+	 ((string-match "\\`[0-9]+\\'" version) (string-to-number version))
+	 (t (ERROR 'PARSE-ERROR)))))))
+
+(defun logical-component-string (component)
+  (cond
+    ((null component) "")
+    ((eq component (kw WILD)) "*")
+    ((eq component (kw WILD-INFERIORS)) "**")
+    ((eq component (kw NEWEST)) "NEWEST")
+    ((integerp component) (number-to-string component))
+    (t (el-string component))))
+
+(defun logical-namestring (pathname)
+  (let ((directory (pathname-directory pathname))
+	(type (pathname-type pathname))
+	(version (pathname-version pathname)))
+    (concat (el-string (pathname-host pathname)) ":"
+	    (if (eq (first directory) (kw RELATIVE)) ";" "")
+	    (mapconcat (lambda (x) (concat (logical-component-string x) ";"))
+		       (rest directory) "")
+	    (logical-component-string (pathname-name pathname))
+	    (if type (concat "." (logical-component-string type)) "")
+	    (if (and type version)
+		(concat "." (logical-component-string version))
+	      ""))))
+
+(defun logical-pathname-p (object)
+  (vector-and-typep object 'LOGICAL-PATHNAME))
+
+(defun LOGICAL-PATHNAME (pathspec)
+  (cond
+    ((logical-pathname-p pathspec)
+     pathspec)
+    ((and (STRINGP pathspec) (logical-namestring-host (el-string pathspec)))
+     (parse-logical-namestring (el-string pathspec)))
+    ((and (STREAMP pathspec) (logical-pathname-p (PATHNAME pathspec)))
+     (PATHNAME pathspec))
+    (t
+     (ERROR 'SIMPLE-TYPE-ERROR (kw DATUM) pathspec
+	    (kw EXPECTED-TYPE) 'LOGICAL-PATHNAME
+	    (kw FORMAT-CONTROL) "~S does not name a logical pathname."
+	    (kw FORMAT-ARGUMENTS) (list pathspec)))))
+
+(cl:defun TRANSLATE-LOGICAL-PATHNAME (pathname-designator &KEY)
+  (let ((pathname (PATHNAME pathname-designator))
+	(count 0))
+    (while (logical-pathname-p pathname)
+      (when (> (incf count) 100)
+	(ERROR "Circular logical pathname translations for ~S" pathname))
+      (let ((rule (find-if (lambda (rule) (PATHNAME-MATCH-P pathname (first rule)))
+			   (LOGICAL-PATHNAME-TRANSLATIONS (pathname-host pathname)))))
+	(unless rule
+	  (file-error pathname))
+	(setq pathname (TRANSLATE-PATHNAME pathname (first rule) (second rule)))))
+    (cl:values pathname)))
+
+(defun physical-pathname (pathname-designator)
+  "Merge PATHNAME-DESIGNATOR with the defaults and resolve logical hosts."
+  (cl:values (TRANSLATE-LOGICAL-PATHNAME (MERGE-PATHNAMES pathname-designator))))
 
 ;;; *DEFAULT-PATHNAME-DEFAULTS* defined below.
 
@@ -93,8 +231,13 @@
     (t					component)))
 
 (defun NAMESTRING (pathname-designator)
-  (let* ((pathname (PATHNAME pathname-designator))
-	 (dir (DIRECTORY-NAMESTRING pathname))
+  (let ((pathname (PATHNAME pathname-designator)))
+    (if (logical-pathname-p pathname)
+	(logical-namestring pathname)
+      (physical-namestring pathname))))
+
+(defun physical-namestring (pathname)
+  (let* ((dir (DIRECTORY-NAMESTRING pathname))
 	 (name (FILE-NAMESTRING pathname))
 	 (type (maybe-empty (PATHNAME-TYPE pathname)))
 	 (ver (maybe-empty (PATHNAME-VERSION pathname))))
@@ -234,8 +377,19 @@
      (if (EQUAL (PATHNAME-HOST thing) host)
 	 (cl:values thing START)
 	 (ERROR 'ERROR)))
+    ((and (STRINGP thing)
+	  (let ((string (el-string (SUBSEQ thing START END))))
+	    (or (logical-namestring-host string)
+		(and (logical-host-p host) host)
+		(and (null host)
+		     (logical-pathname-p default)
+		     (PATHNAME-HOST default)))))
+     (cl:values (parse-logical-namestring
+		 (el-string (SUBSEQ thing START END))
+		 (or host (and (logical-pathname-p default) (PATHNAME-HOST default))
+		     (logical-namestring-host (el-string (SUBSEQ thing START END)))))
+		(or END (LENGTH thing))))
     ((STRINGP thing)
-     ;; TODO: parse logical pathnames
      (let* ((string (SUBSEQ thing START END))
 	    (dir (parse-dir (file-name-directory string)))
 	    (name+ver (file-name-nondirectory string))
@@ -328,8 +482,6 @@
 	 (wild-test PATHNAME-TYPE pathname wildcard)
 	 (wild-test PATHNAME-VERSION pathname wildcard))))
 
-;;; TODO: TRANSLATE-LOGICAL-PATHNAME
-
 (defun wild-or-nil (x y)
   (if (or (null x) (eq x (kw WILD)))
       y
@@ -358,13 +510,29 @@
               (push directory translated)))
         (push component translated)))))
 
+(defun logical-to-host-case (pathname)
+  (let ((down (lambda (x) (if (STRINGP x) (downcase (el-string x)) x))))
+    (mklogpathname (pathname-host pathname) (pathname-device pathname)
+		   (mapcar down (pathname-directory pathname))
+		   (funcall down (pathname-name pathname))
+		   (funcall down (pathname-type pathname))
+		   (pathname-version pathname))))
+
 (defun TRANSLATE-PATHNAME (source from-wildcard to-wildcard)
   (let ((source (PATHNAME source))
 	(from-wildcard (PATHNAME from-wildcard))
 	(to-wildcard (PATHNAME to-wildcard)))
-    (mkpathname
-     (wild-or-nil (PATHNAME-HOST to-wildcard) (PATHNAME-HOST source))
-     (wild-or-nil (PATHNAME-DEVICE to-wildcard) (PATHNAME-DEVICE source))
+    ;; Logical pathnames are upper case; files on the host normally aren't.
+    (when (and (logical-pathname-p source) (not (logical-pathname-p to-wildcard)))
+      (setq source (logical-to-host-case source)))
+    (funcall
+     (if (logical-pathname-p to-wildcard) #'mklogpathname #'mkpathname)
+     (if (or (logical-pathname-p to-wildcard) (not (logical-pathname-p source)))
+	 (wild-or-nil (PATHNAME-HOST to-wildcard) (PATHNAME-HOST source))
+       (PATHNAME-HOST to-wildcard))
+     (if (or (logical-pathname-p to-wildcard) (not (logical-pathname-p source)))
+	 (wild-or-nil (PATHNAME-DEVICE to-wildcard) (PATHNAME-DEVICE source))
+       (PATHNAME-DEVICE to-wildcard))
      (translate-dir (PATHNAME-DIRECTORY source)
 		    (PATHNAME-DIRECTORY from-wildcard)
 		    (PATHNAME-DIRECTORY to-wildcard))
@@ -390,7 +558,11 @@
   (let ((pathname (PATHNAME pathname-designator))
 	(default (PATHNAME default-designator)))
     ;; TODO: read spec more closely.
-    (mkpathname (or (PATHNAME-HOST pathname) (PATHNAME-HOST default))
+    (funcall (if (or (logical-pathname-p pathname)
+		     (and (null (PATHNAME-HOST pathname)) (logical-pathname-p default)))
+		 #'mklogpathname
+	       #'mkpathname)
+		(or (PATHNAME-HOST pathname) (PATHNAME-HOST default))
 		(or (PATHNAME-DEVICE pathname) (PATHNAME-DEVICE default))
 		(merge-directories (PATHNAME-DIRECTORY pathname) (PATHNAME-DIRECTORY default))
 		(or (PATHNAME-NAME pathname) (PATHNAME-NAME default))

@@ -40,7 +40,7 @@
 		 files)))))))
 
 (defun DIRECTORY (pathname-designator)
-  (let ((pathname (MERGE-PATHNAMES pathname-designator)))
+  (let ((pathname (physical-pathname pathname-designator)))
     (cond
       ((WILD-PATHNAME-P pathname (kw DIRECTORY))
 	(let* ((dir (PATHNAME-DIRECTORY pathname))
@@ -64,12 +64,12 @@
 	  result)))))
 
 (defun PROBE-FILE (pathname-designator)
-  (let ((pathname (MERGE-PATHNAMES pathname-designator)))
+  (let ((pathname (physical-pathname pathname-designator)))
     (when (file-exists-p (NAMESTRING pathname))
       (TRUENAME pathname))))
 
 (cl:defun ENSURE-DIRECTORIES-EXIST (pathname-designator &KEY VERBOSE)
-  (let* ((pathname (MERGE-PATHNAMES pathname-designator))
+  (let* ((pathname (physical-pathname pathname-designator))
 	 (dir (DIRECTORY-NAMESTRING pathname)))
     (when (or (eq (PATHNAME-HOST pathname) (kw WILD))
 	      (eq (PATHNAME-DEVICE pathname) (kw WILD))
@@ -82,15 +82,15 @@
 		 T))))
 
 (defun TRUENAME (pathname-designator)
-  (let ((pathname (MERGE-PATHNAMES pathname-designator)))
+  (let ((pathname (physical-pathname pathname-designator)))
     (PATHNAME (file-truename (NAMESTRING pathname)))))
 
 (defun FILE-AUTHOR (pathname-designator)
-  (let ((pathname (MERGE-PATHNAMES pathname-designator)))
+  (let ((pathname (physical-pathname pathname-designator)))
     (user-login-name (nth 2 (file-attributes (NAMESTRING pathname))))))
 
 (defun FILE-WRITE-DATE (pathname-designator)
-  (let* ((pathname (MERGE-PATHNAMES pathname-designator))
+  (let* ((pathname (physical-pathname pathname-designator))
 	 (filename (NAMESTRING pathname))
 	 (x (nth 5 (file-attributes filename)))
 	 (y (first x))
@@ -102,11 +102,12 @@
 (defun RENAME-FILE (old-pathname-designator new-pathname-designator)
   (let* ((old-pathname (MERGE-PATHNAMES old-pathname-designator))
 	 (new-pathname (MERGE-PATHNAMES new-pathname-designator old-pathname)))
-    (rename-file (NAMESTRING old-pathname) (NAMESTRING new-pathname) t)
+    (rename-file (NAMESTRING (physical-pathname old-pathname))
+		 (NAMESTRING (physical-pathname new-pathname)) t)
     (cl:values new-pathname (TRUENAME old-pathname) (TRUENAME new-pathname))))
 
 (defun DELETE-FILE (pathname-designator)
-  (let* ((pathname (MERGE-PATHNAMES pathname-designator))
+  (let* ((pathname (physical-pathname pathname-designator))
 	 (filename (NAMESTRING pathname)))
     (if (file-exists-p filename)
 	(delete-file filename)

@@ -21,7 +21,7 @@
   "Recognize compiled files even when OUTPUT-FILE gave them another suffix."
   (with-temp-buffer
     (set-buffer-multibyte nil)
-    (insert-file-contents-literally (NAMESTRING pathname) nil 0 4)
+    (insert-file-contents-literally (NAMESTRING (physical-pathname pathname)) nil 0 4)
     (let ((magic (buffer-string)))
       (cond
        ((equal magic ";ELC") 'byte)
@@ -71,11 +71,11 @@
        (when VERBOSE
 	 (FORMAT T "~&;Loading ~A" (NAMESTRING *LOAD-PATHNAME*)))
        (pcase (compiled-file-format *LOAD-PATHNAME*)
-         ('byte (load (NAMESTRING *LOAD-PATHNAME*) nil nil t))
+         ('byte (load (NAMESTRING (physical-pathname *LOAD-PATHNAME*)) nil nil t))
          ('native
           (unless (fboundp 'native-elisp-load)
             (error "Cannot load native code with this Emacs"))
-          (let ((load-file-name (NAMESTRING *LOAD-PATHNAME*))
+          (let ((load-file-name (NAMESTRING (physical-pathname *LOAD-PATHNAME*)))
                 (load-in-progress t))
             (native-elisp-load load-file-name)))
          (_ (WITH-OPEN-FILE (stream *LOAD-PATHNAME*)
