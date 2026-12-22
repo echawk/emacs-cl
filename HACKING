@@ -17,7 +17,21 @@ Run the upstream ANSI suite or select files relative to its submodule:
   make check-ansi ANSI_TEST_FILES=iteration/dotimes.lsp
   ANSI_TEST=DOTIMES.1 make check-ansi ANSI_TEST_FILES=iteration/dotimes.lsp
 
-The runner uses the submodule's checked-out revision in a temporary
+To measure the whole suite, or to see what a change did, use the parallel
+runner. It interrupts tests that hang, restarts after a crash, and compares
+the failures with contrib/ansi-failures.txt:
+
+  bin/emcl-ansi-report                       # everything, about 15 minutes
+  bin/emcl-ansi-report cons numbers/oneplus  # chapters, or files in one
+  bin/emcl-ansi-report --test CAR.1 cons     # single tests
+  bin/emcl-ansi-report --limit 60 --update   # record the failures
+
+It exits with 1 when a test fails that isn't in that file. Logs with the
+expected and actual values are in the directory given by --out. The recorded
+failures are from the ansi-test revision of March 2023 on Emacs 29.3 with
+byte code, not from the pinned revision.
+
+`make check-ansi` uses the submodule's checked-out revision in a temporary
 directory because the harness compiles files and writes to its sandbox.
 Use ANSI_LOAD_ONLY to check that all test definitions load and report the
 number of pending tests without executing them.

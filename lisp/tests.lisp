@@ -1175,11 +1175,20 @@
       (storage-condition () :exhausted)))
   :exhausted)
 
+(deftest "host objects have a type and a description"
+  (let ((buffer (el:|current-buffer|)))
+    (list (typep buffer (type-of buffer)) (typep 1 (type-of buffer))
+          (plusp (length (prin1-to-string buffer)))
+          (plusp (length (with-output-to-string (s) (describe buffer s))))
+          (plusp (length (with-output-to-string (s) (describe *readtable* s))))))
+  (#t nil #t #t #t))
+
 (deftest "describe works on objects of every kind"
   (mapcar (lambda (object)
             (plusp (length (with-output-to-string (s) (describe object s)))))
-          (list 'car t '(1 2) 3 "s" #(1 2) (make-condition 'type-error)))
-  (#t #t #t #t #t #t #t))
+          (list 'car t '(1 2) 3 "s" #(1 2) (make-condition 'type-error)
+                (make-condition 'simple-error)))
+  (#t #t #t #t #t #t #t #t))
 
 (defgeneric eql-method-printing-test (x))
 (defmethod eql-method-printing-test ((x (eql 3))) x)

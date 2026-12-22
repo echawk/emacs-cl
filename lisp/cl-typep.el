@@ -195,3 +195,9 @@
 ;;; Bootstrap issue.  Redefined later.
 (defun INTERPRETED-FUNCTION-P (fn)
   nil)
+
+;;; TYPE-OF answers with these for host objects that Common Lisp has no
+;;; type for.
+(dolist (type '(buffer char-table frame marker overlay process window
+		window-configuration))
+  (ensure-type type `(lambda (object env) (eq (type-of object) ',type))))

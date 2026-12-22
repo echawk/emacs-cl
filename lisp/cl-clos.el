@@ -156,9 +156,11 @@
 	(fset accessor (lambda (object)
 			 (clos-call "SLOT-VALUE" object slot-name)))))))
 
-;;; Without *PRINT-ESCAPE*, a simple condition prints as its report.
+;;; Without *PRINT-ESCAPE*, a simple condition prints as its report, if it
+;;; was given one.
 (EVAL '(DEFMETHOD PRINT-OBJECT ((CONDITION SIMPLE-CONDITION) STREAM)
-	(IF *PRINT-ESCAPE*
+	(IF (OR *PRINT-ESCAPE*
+		(NULL (SIMPLE-CONDITION-FORMAT-CONTROL CONDITION)))
 	    (CALL-NEXT-METHOD)
 	    (APPLY (FUNCTION FORMAT) STREAM
 		   (SIMPLE-CONDITION-FORMAT-CONTROL CONDITION)

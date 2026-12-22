@@ -1,0 +1,13 @@
+# ANSI tests that fail, written by bin/emcl-ansi-report --update.
+conditions MAKE-CONDITION.4
+cons TREE-EQUAL.16
+data-and-control-flow FUNCTION.4
+data-and-control-flow FUNCTIONP.4
+data-and-control-flow SHIFTF.7
+environment TRACE.13
+environment TRACE.14
+eval-and-compile DEFINE-COMPILER-MACRO.7
+pathnames LOGICAL-PATHNAME.ERROR.9
+printer FORMAT.F.44
+streams OPEN.IO.30
+streams OPEN.OUTPUT.30

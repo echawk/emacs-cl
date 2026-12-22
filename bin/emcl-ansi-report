@@ -49,6 +49,12 @@ def run_shard(shard, template, work, out, limit, tests):
     name, chapter, files = shard
     tree = os.path.join(work, name)
     shutil.copytree(template, tree)
+    # The tests of a whole-suite run find directories that earlier chapters
+    # made, and LOAD's tests name the sandbox from its parent.
+    if chapter == "streams":
+        os.mkdir(os.path.join(tree, "sandbox", "scratch"))
+    elif chapter == "system-construction":
+        os.symlink(".", os.path.join(tree, "sandbox", "sandbox"))
     results = os.path.join(work, name + ".results")
     open(results, "w").close()
     log_path = os.path.join(out, name + ".log")

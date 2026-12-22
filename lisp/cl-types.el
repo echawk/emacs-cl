@@ -381,7 +381,7 @@ although ERROR's own TYPEP predicate only knows the built-in conditions."
 	(let ((class (clos-call "CLASS-OF" object)))
 	  (or (clos-proper-name class) class)))
        (t
-     (ecase (type-of object)
+     (case (type-of object)
        ;; This is supposed to be an exhaustive enumeration of all
        ;; possible return values for Emacs Lisp type-of.
        ((bit-vector bool-vector)
@@ -423,10 +423,9 @@ although ERROR's own TYPEP predicate only knows the built-in conditions."
 	  (STRING	`(VECTOR CHARACTER ,(vector-size object)))
 	  (VECTOR	`(VECTOR T ,(vector-size object)))
 	  (t		(aref object 0))))
-       ;; For now, throw an error on these.
-       ((buffer char-table frame marker overlay process
-	 subr window window-configuration)
-			(error "Unknown type: %s" (type-of object)))))))))
+       ;; Other host objects, such as buffers and markers, have the name of
+       ;; their host type.
+       (t		(type-of object))))))))
 
 ;;; TYPEP defined in cl-typep.el.
 
