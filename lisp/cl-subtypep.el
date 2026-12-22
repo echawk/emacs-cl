@@ -473,6 +473,9 @@
 	(setq et1 type1))
       (when (and type2 (symbolp type2))
 	(setq et2 type2)))
+    ;; Every class has instances.
+    (when (and (null et2) et1 (symbolp et1) (clos-find-class et1))
+      (return-from SUBTYPEP (cl:values nil 'T)))
     (when (and (symbolp et1) (symbolp et2)
 	       (or (gethash et1 *structure-info*)
 		   (gethash et2 *structure-info*)

@@ -108,9 +108,14 @@
     (apply #'ERROR datum args)))
 
 (cl:defmacro CHECK-TYPE (place type &optional string)
-  `(UNLESS (TYPEP ,place (QUOTE ,type))
-     ;; TODO...
-     (type-error ,place (QUOTE ,type))))
+  (with-gensyms (loop value)
+    `(TAGBODY
+	,loop
+	(UNLESS (TYPEP ,place (QUOTE ,type))
+	  (RESTART-CASE (type-error ,place (QUOTE ,type))
+	    (STORE-VALUE (,value)
+	      (SETF ,place ,value)
+	      (GO ,loop)))))))
 
 ;; TODO: inherit from SIMPLE-CONDITION
 (DEFINE-CONDITION SIMPLE-ERROR (ERROR) (format args))
@@ -238,19 +243,43 @@
      ,@body))
 
 (cl:defmacro HANDLER-CASE (form &rest clauses)
-  (with-gensyms (block)
-    `(BLOCK ,block
-       (HANDLER-BIND
-	   ,(mapcar
-	      (lambda (clause)
-		(destructuring-bind
-		      (typespec (&optional var) &body body) clause
-		  (unless var
-		    (setq var (gensym)))
-		  `(,typespec (LAMBDA (,var)
-				(RETURN-FROM ,block (PROGN ,@body))))))
-	      clauses)
-	 ,form))))
+  (let ((no-error (assq (kw NO-ERROR) clauses)))
+    (cond
+      (no-error
+       (with-gensyms (outer normal)
+	 `(BLOCK ,outer
+	    (MULTIPLE-VALUE-CALL (LAMBDA ,@(cdr no-error))
+	      (BLOCK ,normal
+		(RETURN-FROM ,outer
+		  (HANDLER-CASE (RETURN-FROM ,normal ,form)
+		    ,@(remq no-error clauses))))))))
+      ((null clauses)
+       form)
+      (t
+       ;; The clauses run after the stack is unwound.
+       (with-gensyms (block condition)
+	 (let ((tags (map-to-gensyms clauses)))
+	   `(BLOCK ,block
+	      (LET (,condition)
+		(TAGBODY
+		   (RETURN-FROM ,block
+		     (HANDLER-BIND
+			 ,(cl-mapcar (lambda (tag clause)
+				       `(,(first clause)
+					 (LAMBDA (c)
+					   (SETQ ,condition c)
+					   (GO ,tag))))
+				     tags clauses)
+		       ,form))
+		   ,@(cl-mapcan
+		      (lambda (tag clause)
+			(cl-destructuring-bind (type (&optional var) &rest body)
+			    clause
+			  (list tag
+				`(RETURN-FROM ,block
+				   (LET ,(when var `((,var ,condition)))
+				     ,@body)))))
+		      tags clauses))))))))))
 
 (cl:defmacro IGNORE-ERRORS (&rest forms)
   (with-gensyms (block)
