@@ -98,6 +98,10 @@
 (define-typep (object (FUNCTION &rest args) env :compound-only)
   (ERROR "TYPEP does not accept a compound FUNCTION type specifier."))
 
+;;; The type of environment objects, according to TYPE-OF.
+(define-typep (object environment env)
+  (and (vectorp object) (eq (aref object 0) 'environment)))
+
 (define-typep (object HASH-TABLE env)
   (HASH-TABLE-P object))
 

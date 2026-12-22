@@ -1286,6 +1286,63 @@
    "abcdef"
    "abcdef"))
 
+(deftest "coerce checks the length and kind of sequence"
+  (mapcar (lambda (type)
+            (handler-case (coerce '(1 2 3) type)
+              (type-error () :error)))
+          '((vector * 3) (vector * 2) cons (or (vector t) (vector character))))
+  (#(1 2 3) :error (1 2 3) :error))
+
+(deftype optional-bound (&optional low) `(integer ,low))
+(deftype keyword-bound (&key low (high 9)) `(integer ,low ,high))
+
+(deftest "deftype parameters default to *"
+  (mapcar (lambda (type) (typep -5 type))
+          '(optional-bound (optional-bound 0) (optional-bound -5)
+            keyword-bound (keyword-bound :low 0)))
+  (#t nil #t #t nil))
+
+(defclass subtype-class-a () ())
+(defclass subtype-class-b () ())
+(defclass subtype-class-ab (subtype-class-a subtype-class-b) ())
+(defstruct subtype-structure)
+
+(deftest "subtypep on compound types and classes"
+  (mapcar (lambda (types)
+            (multiple-value-list (subtypep (first types) (second types))))
+          '((hash-table cons) (hash-table (not cons))
+            ((and symbol subtype-structure) nil)
+            (subtype-class-a (not subtype-class-b))
+            ((and subtype-class-a subtype-class-b) subtype-class-ab)
+            ((and generic-function standard-object) function)
+            ((member 10 20) (integer 0 100))
+            ((integer 0 10) (real * 10))
+            ((rational 0 1) (or (member 0 1) (rational (0) (1))))
+            ((float 0.0) (or (float (0.0)) (member 0.0)))
+            ((float 0.0) (or (float (0.0)) (member 0.0 -0.0)))
+            ((eql "a") (eql "a"))
+            ((cons (or integer symbol)) (or (cons integer) (cons symbol)))
+            ((cons (eql 0) cons) (cons integer symbol))
+            ((array t (3 4)) (array * (* 4)))
+            (vector (or simple-array (array * (2))))
+            (integer (satisfies evenp))
+            ((and (satisfies evenp) integer) integer)))
+  ((nil #t) (#t #t) (#t #t) (nil #t) (#t #t) (#t #t) (#t #t) (#t #t) (#t #t)
+   (nil #t) (#t #t) (nil #t) (#t #t) (nil #t) (#t #t) (nil #t) (nil nil)
+   (#t #t)))
+
+(deftest "type-of gives recognizable types"
+  (mapcar (lambda (object)
+            (let ((type (type-of object)))
+              (list (typep object type)
+                    (every (lambda (name)
+                             (or (not (typep object name)) (subtypep type name)))
+                           '(standard-char base-string simple-base-string string
+                             simple-string simple-array simple-vector)))))
+          (list #\a "abc" (make-array '(2 2)) (make-array 2 :element-type nil)
+                (make-array 2 :fill-pointer 1 :element-type 'character)))
+  ((#t #t) (#t #t) (#t #t) (#t #t) (#t #t)))
+
 (deftest "subtypep"
   (list
    ;; These should be subtypes.

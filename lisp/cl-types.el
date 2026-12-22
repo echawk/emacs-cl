@@ -47,17 +47,14 @@
     ((or (memq type '(LIST VECTOR SIMPLE-VECTOR STRING SIMPLE-STRING
 		      BIT-VECTOR SIMPLE-BIT-VECTOR))
 	 (cl:values (SUBTYPEP type 'SEQUENCE)))
-     (when (consp type)
-       (let ((n (second type)))
-	 (when (and (eq (first type) 'ARRAY)
-		    (listp n))
-	   (unless (eql (length n) 1)
-	     (ERROR 'TYPE-ERROR))
-	   (setq n (first n)))
-	 (unless (or (eq n star)
-		     (eql n (LENGTH object)))
-	   (ERROR 'TYPE-ERROR))))
-     (MAP type #'IDENTITY object))
+     ;; There's no telling which of several sequence types to make.
+     (when (and (consp type) (eq (first type) 'OR))
+       (type-error object type))
+     (let ((sequence (MAP type #'IDENTITY object)))
+       ;; The type may have a length.
+       (unless (or (memq type '(LIST VECTOR STRING)) (TYPEP sequence type))
+	 (type-error object type))
+       sequence))
     ((cl:values (SUBTYPEP type 'FLOAT))
      (FLOAT object))
     ((eq type 'FUNCTION)
@@ -78,10 +75,26 @@
 	      *deftype-expanders*)
      ',name))
 
+(defun deftype-lambda-list (lambda-list)
+  "Make * the default of the optional and keyword parameters."
+  (let ((kind nil))
+    (mapcar (lambda (param)
+	      (cond
+		((memq param LAMBDA-LIST-KEYWORDS)
+		 (setq kind param))
+		((and (memq kind '(&OPTIONAL &KEY))
+		      (or (atom param) (null (cdr param))))
+		 (list (if (consp param) (car param) param)
+		       (list 'QUOTE star)))
+		(t
+		 param)))
+	    lambda-list)))
+
 (cl:defmacro DEFTYPE (name lambda-list &body body)
   `(EVAL-WHEN (,(kw COMPILE-TOPLEVEL) ,(kw LOAD-TOPLEVEL) ,(kw EXECUTE))
      (puthash (QUOTE ,name)
-	      (FUNCTION ,(make-macro-function name lambda-list body))
+	      (FUNCTION ,(make-macro-function
+			  name (deftype-lambda-list lambda-list) body))
 	      *deftype-expanders*)
      (QUOTE ,name)))
 
@@ -127,9 +140,12 @@
   "The closette class named NAME, or nil."
   (gethash name clos-classes))
 
+(defsubst clos-precedence-list (class)
+  "The precedence list of CLASS, or nil if it isn't finalized."
+  (aref (aref class 2) (gethash *precedence-list-name* (cdr (aref class 3)))))
+
 (defun clos-subclassp (class1 class2)
-  (memq class2 (aref (aref class1 2)
-		     (gethash *precedence-list-name* (cdr (aref class1 3))))))
+  (memq class2 (clos-precedence-list class1)))
 
 (defun classp (x)
   (and (clos-raw-instance-p x)
@@ -346,6 +362,14 @@ although ERROR's own TYPEP predicate only knows the built-in conditions."
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 
+(defun array-type (object element-type)
+  (list (if (simple-array-p object) 'SIMPLE-ARRAY 'ARRAY)
+	element-type
+	(array-dims object)))
+
+(defun character-type (object)
+  (if (STANDARD-CHAR-P object) 'STANDARD-CHAR 'CHARACTER))
+
 (defun TYPE-OF (object)
   (case object
     ((nil)		'NULL)
@@ -366,7 +390,7 @@ although ERROR's own TYPEP predicate only knows the built-in conditions."
 			'COMPILED-FUNCTION)
        ((compiled-function byte-code-function)
 			'COMPILED-FUNCTION)
-       (character	'CHARACTER)
+       (character	(character-type object))
        (cons		'CONS)
        (float		'SINGLE-FLOAT)
        (hash-table	'HASH-TABLE)
@@ -376,26 +400,27 @@ although ERROR's own TYPEP predicate only knows the built-in conditions."
 	  ((< object 0)				'FIXNUM)
 	  ((<= object most-positive-fixnum)	`(INTEGER 0 ,MOST-POSITIVE-FIXNUM))
 	  (t			`(INTEGER ,(1+ MOST-POSITIVE-FIXNUM)))))
-       (string		`(SIMPLE-STRING ,(length object)))
+       (string		`(SIMPLE-ARRAY CHARACTER (,(length object))))
        (symbol		(if (eq (SYMBOL-PACKAGE object) *keyword-package*)
 			    'KEYWORD
 			    'SYMBOL))
        (vector
 	(case (if (> (length object) 0) (aref object 0))
-	  (ARRAY	`(ARRAY T ,(array-dims object)))
-	  (bit-array	`(ARRAY BIT ,(array-dims object)))
+	  (ARRAY	(array-type object 'T))
+	  (bit-array	(array-type object 'BIT))
 	  (BIT-VECTOR	`(BIT-VECTOR ,(vector-size object)))
-	  (char-array	`(ARRAY CHARACTER ,(array-dims object)))
-	  (CHARACTER	'CHARACTER)
+	  (char-array	(array-type object 'CHARACTER))
+	  (CHARACTER	(character-type object))
 	  (COMPLEX	'COMPLEX)
 	  (INTERPRETED-FUNCTION
 			'INTERPRETED-FUNCTION)
 	  (RATIO	'RATIO)
 	  (SIMPLE-VECTOR
 			`(SIMPLE-VECTOR ,(1- (length object))))
-	  (nil-array	`(ARRAY nil ,(array-dims object)))
-	  (nil-vector	`(VECTOR nil ,(vector-size object)))
-	  (STRING	`(STRING ,(vector-size object)))
+	  (nil-array	(array-type object nil))
+	  (nil-vector	`(,(if (simple-array-p object) 'SIMPLE-ARRAY 'ARRAY)
+			  nil (,(vector-size object))))
+	  (STRING	`(VECTOR CHARACTER ,(vector-size object)))
 	  (VECTOR	`(VECTOR T ,(vector-size object)))
 	  (t		(aref object 0))))
        ;; For now, throw an error on these.
