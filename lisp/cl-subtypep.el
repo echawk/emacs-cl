@@ -467,6 +467,12 @@
   ;; goes for structures and conditions, all of which have classes.
   (let ((et1 (expand-type type1 env))
 	(et2 (expand-type type2 env)))
+    ;; NUMBER and the like expand to several types, but have a class.
+    (when (or (gethash et1 *structure-info*) (gethash et2 *structure-info*))
+      (when (and type1 (symbolp type1))
+	(setq et1 type1))
+      (when (and type2 (symbolp type2))
+	(setq et2 type2)))
     (when (and (symbolp et1) (symbolp et2)
 	       (or (gethash et1 *structure-info*)
 		   (gethash et2 *structure-info*)

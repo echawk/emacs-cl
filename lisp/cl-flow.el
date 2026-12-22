@@ -953,7 +953,8 @@ storing form from COUNT store variables and the arguments."
 (defun standard-accessor-p (name)
   (and name
        (symbolp name)
-       (eq (SYMBOL-PACKAGE name) *emacs-cl-package*)))
+       (eq (SYMBOL-PACKAGE name) *emacs-cl-package*)
+       (gethash name *setf-expanders*)))
 
 (cl:defmacro SETF (&rest forms &environment env)
   (when (oddp (length forms))

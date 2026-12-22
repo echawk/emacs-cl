@@ -486,7 +486,7 @@ name in the representation."
 	(cl-destructuring-bind (key &rest args) (ensure-list option)
 	  (cond
 	    ((eq key (kw CONC-NAME))
-	     (setq conc-name (if (first args) (STRING (first args)) "")))
+	     (setq conc-name (when (first args) (STRING (first args)))))
 	    ((eq key (kw CONSTRUCTOR))
 	     (push args constructors))
 	    ((eq key (kw COPIER))
@@ -550,10 +550,10 @@ name in the representation."
       (let* ((inherited accessors)
 	     (new (cl-loop
 		   for slot in slots
-		   for accessor = (if (equal conc-name "")
-				      (slot-name slot)
-				    (cl:symcat conc-name
-					       (SYMBOL-NAME (slot-name slot))))
+		   for accessor = (if conc-name
+				      (cl:symcat conc-name
+						 (SYMBOL-NAME (slot-name slot)))
+				    (slot-name slot))
 		   ;; It may be the included structure's.
 		   unless (memq accessor inherited)
 		   collect (cons accessor slot))))
