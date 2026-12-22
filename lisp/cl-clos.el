@@ -59,7 +59,7 @@
            (clos-default-documentation OBJECT TYPE))
          (DEFGENERIC (SETF DOCUMENTATION) (VALUE OBJECT TYPE))
          (DEFMETHOD (SETF DOCUMENTATION) (VALUE (OBJECT T) (TYPE T))
-           VALUE)))
+           (set-documentation OBJECT TYPE VALUE))))
 
 ;;;; MAKE-LOAD-FORM.  Its T method, built-in-make-load-form in
 ;;;; cl-compile.el, is needed by COMPILE-FILE for literals that aren't
@@ -92,7 +92,11 @@
 (ensure-type 'GENERIC-FUNCTION
 	     (lambda (obj _env) (TYPEP obj 'STANDARD-GENERIC-FUNCTION)))
 (ensure-type 'METHOD (lambda (obj _env) (TYPEP obj 'STANDARD-METHOD)))
-(ensure-type 'STRUCTURE-CLASS (lambda (_obj _env) nil))
+(ensure-type 'STRUCTURE-CLASS
+	     (lambda (obj _env)
+	       (and (classp obj)
+		    (gethash (clos-call "CLASS-NAME" obj) *structure-info*)
+		    'T)))
 
 ;;;; Conditions.  The built-in conditions are structures (see
 ;;;; cl-conditions.el), while DEFINE-CONDITION in Common Lisp code makes

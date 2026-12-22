@@ -15,40 +15,30 @@
   (ensure-type
    name
    (byte-compile `(lambda (obj env)
-		    (and (vectorp obj)
-			 (struct-subtypep (aref obj 0) ',name))))))
+		    (structure-instance-p obj ',name)))))
 
-;;; A hash table keyed on a structure name.  The data is a cons which
-;;; car is a list of structure names that are subtypes of the key.
-;;; The cdr is a list of slot descriptions in the form `(,name
-;;; ,initval ,type ,read-only).
+;;; A hash table keyed on a structure name.  The data is a list of the
+;;; name of the included structure, a list of slot descriptions in the
+;;; form `(,name ,initval ,type ,read-only), and, for structures defined
+;;; by Common Lisp code, the :TYPE option, the size, a list of the
+;;; positions and names of name slots, and a list of the accessors.
 (defvar *structure-info* (make-hash-table))
 
-(defun struct-subtypep (type1 type2)
-  (or (eq type1 type2)
-      (let ((subtypes (car (gethash type2 *structure-info*))))
-	(if (memq type1 subtypes)
-	    T
-	    (some (lambda (type)
-		    (and (struct-subtypep type1 type)
-			 (struct-subtypep type type2)))
-		  subtypes)))))
+(defun register-structure (name include slots &rest layout)
+  (puthash name (list* include slots layout) *structure-info*))
 
-(defun add-struct-subtype (struct sub)
-  (maphash (lambda (key val)
-	     (setf (car val) (delete sub (car val))))
-	   *structure-info*)
-  (push sub (car (gethash struct *structure-info*))))
+(defun struct-subtypep (type1 type2)
+  (while (not (or (null type1) (eq type1 type2)))
+    (setq type1 (car (gethash type1 *structure-info*))))
+  (if type1 T nil))
 
 (defun structurep (object)
   (and (vectorp object)
+       (> (length object) 0)
        (gethash (aref object 0) *structure-info*)))
 
 (defun struct-slots (struct)
-  (cdr (gethash struct *structure-info*)))
-
-(defsetf struct-slots (struct) (slots)
-  `(setf (gethash ,struct *structure-info*) (cons nil ,slots)))
+  (second (gethash struct *structure-info*)))
 
 (defun slot-name (slot)
   (first slot))
@@ -297,11 +287,7 @@
 		       T)))))
 
 	;; Remember information about the slots.
-	(puthash ',name (cons nil ',slots) *structure-info*)
-
-	;; Register the structure as a subtype of an included structure,
-	,@(when include
-	    `((add-struct-subtype ',(first include) ',name)))
+	(register-structure ',name ',(first include) ',slots)
 
 	;; Define a new class (and type).
 	,@(unless type
@@ -339,209 +325,315 @@
 	;; Finally, return structure name.
 	',name))))
 
-;;; The defstruct macro proper.
-(cl:defmacro DEFSTRUCT (name &rest slots)
-  (multiple-value-bind (name options) (if (consp name)
-					  (values (first name) (rest name))
-					  (values name nil))
-    (let ((conc-name		(strcat name "-"))
-	  (constructors		nil)
-	  (no-constructor	nil)
-	  (copier		(cl:symcat "COPY-" name))
-	  (include		nil)
-	  (initial-offset	nil)
-	  (named		nil)
-	  (predicate		nil)
-	  (print-object		nil)
-	  (print-function	nil)
-	  (type			nil)
-	  (struct-size		nil)
-	  (unbound		nil))
+;;; The CL macro.  Slot descriptions are (name initform type read-only).
 
-      ;; Process structure options.
+(defun parse-structure-slot (slot)
+  (let ((slot (ensure-list slot)))
+    (list (first slot) (second slot)
+	  (getf (cddr slot) (kw TYPE) T)
+	  (getf (cddr slot) (kw READ-ONLY)))))
+
+(defun include-structure-slots (include)
+  "The slots inherited according to an :INCLUDE option."
+  (cl-destructuring-bind (name &rest overrides) include
+    (unless (gethash name *structure-info*)
+      (ERROR "~S isn't a structure to include." name))
+    (mapcar
+     (lambda (slot)
+       (let ((override (cl-find (first slot) overrides
+				:key #'first-or-identity
+				:test (lambda (x y)
+					(equal (SYMBOL-NAME x) (SYMBOL-NAME y))))))
+	 (if override
+	     (cl-destructuring-bind (name &optional initform &rest options)
+		 (ensure-list override)
+	       (list name initform
+		     (getf options (kw TYPE) (slot-type slot))
+		     (or (slot-read-only-p slot)
+			 (getf options (kw READ-ONLY)))
+		     (nth 4 slot)))
+	   slot)))
+     (struct-slots name))))
+
+(defun structure-instance-p (object name)
+  (and (structurep object)
+       (struct-subtypep (aref object 0) name)))
+
+(defun structure-ref (object index name)
+  "Read a slot, if OBJECT is a structure of type NAME."
+  (if (structure-instance-p object name)
+      (aref object index)
+    (type-error object name)))
+
+(defun structure-set (object index name value)
+  (if (structure-instance-p object name)
+      (aset object index value)
+    (type-error object name)))
+
+(defun typed-structure-p (object index name)
+  "Whether OBJECT is a list or vector with NAME at INDEX."
+  (cond
+    ((consp object)
+     (while (and (> index 0) (consp object))
+       (setq object (cdr object)
+	     index (1- index)))
+     (if (and (consp object) (eq (car object) name)) T nil))
+    ((and (VECTORP object) (> (LENGTH object) index)
+	  (eq (AREF object index) name))
+     T)))
+
+(defun define-structure-setter (accessor index name type)
+  (puthash accessor
+	   (apply-partially #'structure-setf-expansion index name type)
+	   *setf-expanders*))
+
+(defun structure-setf-expansion (index name type form env)
+  (with-gensyms (object value)
+    (cl:values (list object)
+	       (list (second form))
+	       (list value)
+	       (cond
+		 ((null type)
+		  `(structure-set ,object ,index (QUOTE ,name) ,value))
+		 ((eq type 'LIST)
+		  `(SETF (NTH ,index ,object) ,value))
+		 (t
+		  `(SETF (AREF ,object ,index) ,value)))
+	       `(,(first form) ,object))))
+
+(defun structure-constructor (constructor slots type size names struct)
+  "The definition for a :CONSTRUCTOR option.  NAMES has the index of each
+name in the representation."
+  (cl-destructuring-bind (name &optional (lambda-list nil boa-p)) constructor
+    (let ((initialized nil)
+	  (contents (make-list size nil)))
+      (cond
+	(boa-p
+	 (setq initialized
+	       (mapcar (lambda (var) (cons var var))
+		       (lambda-list-variables lambda-list)))
+	 (setq lambda-list
+	       (structure-lambda-list-with-initforms lambda-list slots)))
+	(t
+	 ;; Initforms shouldn't see the parameters.
+	 (setq initialized (mapcar (lambda (slot)
+				     (cons (slot-name slot) (gensym)))
+				   slots)
+	       lambda-list
+	       `(&KEY ,@(mapcar
+			 (lambda (slot)
+			   `((,(keyword (SYMBOL-NAME (slot-name slot)))
+			      ,(cdr (assq (slot-name slot) initialized)))
+			     ,(slot-initval slot)))
+			 slots)))))
+      (cl-loop for (index . name) in names
+	       do (setf (nth index contents) `(QUOTE ,name)))
+      (dolist (slot slots)
+	(setf (nth (nth 4 slot) contents)
+	      (let ((var (assq (slot-name slot) initialized)))
+		(if var (cdr var) (slot-initval slot)))))
+      `(DEFUN ,name ,lambda-list
+	 ,(cond
+	    ((null type)
+	     `(vector (QUOTE ,struct) ,@(cdr contents)))
+	    ((eq type 'LIST)
+	     `(LIST ,@contents))
+	    ((member type '(VECTOR (VECTOR) (VECTOR T) (VECTOR *)))
+	     `(VECTOR ,@contents))
+	    (t
+	     (with-gensyms (object)
+	       (let ((index -1))
+		 `(LET ((,object (MAKE-ARRAY ,size
+					     ,(kw ELEMENT-TYPE)
+					     (QUOTE ,(second type)))))
+		    ,@(cl-loop
+		       for form in contents
+		       do (cl-incf index)
+		       when (or (assq index names)
+				(cl-find index slots :key #'cl-fifth))
+		       collect `(SETF (AREF ,object ,index) ,form))
+		    ,object)))))))))
+
+(defun structure-lambda-list-with-initforms (lambda-list slots)
+  "Give optional parameters without a default the initform of their slot."
+  (let ((kind :required))
+    (mapcar
+     (lambda (param)
+       (cond
+	 ((memq param LAMBDA-LIST-KEYWORDS)
+	  (setq kind param))
+	 ((or (not (memq kind '(&OPTIONAL &KEY)))
+	      (cdr-safe param))
+	  param)
+	 (t
+	  (let* ((var (first-or-identity param))
+		 (slot (assq (if (consp var) (second var) var) slots)))
+	    `(,var ,(slot-initval slot))))))
+     lambda-list)))
+
+(cl:defmacro DEFSTRUCT (name &rest slots)
+  (cl-destructuring-bind (name &rest options) (ensure-list name)
+    (let ((conc-name (strcat name "-"))
+	  (constructors nil)
+	  (copier (cl:symcat "COPY-" name))
+	  (predicate (cl:symcat "" name "-P"))
+	  (predicate-p nil)
+	  include initial-offset named printer type
+	  (size 0) (names nil) (accessors nil)
+	  (documentation (when (STRINGP (first slots)) (pop slots))))
+
       (dolist (option options)
-	(multiple-value-bind (name args) (if (atom option)
-					     (values option nil)
-					     (values (first option)
-						     (rest option)))
+	(cl-destructuring-bind (key &rest args) (ensure-list option)
 	  (cond
-	    ((eq name (kw CONC-NAME))
-	     (setq conc-name (STRING (or (first args) ""))))
-	    ((eq name (kw CONSTRUCTOR))
-	     (ecase (length args)
-	       (0)
-	       (1	(if (null (first args))
-			    (setq no-constructor t)
-			    (push (first args)
-				  constructors)))
-	       (2	(push args constructors))))
-	    ((eq name (kw COPIER))
-	     (setq copier (first args)))
-	    ((eq name (kw INCLUDE))
+	    ((eq key (kw CONC-NAME))
+	     (setq conc-name (if (first args) (STRING (first args)) "")))
+	    ((eq key (kw CONSTRUCTOR))
+	     (push args constructors))
+	    ((eq key (kw COPIER))
+	     (when args
+	       (setq copier (first args))))
+	    ((eq key (kw INCLUDE))
 	     (setq include args))
-	    ((eq name (kw INITIAL-OFFSET))
+	    ((eq key (kw INITIAL-OFFSET))
 	     (setq initial-offset (first args)))
-	    ((eq name (kw NAMED))
+	    ((eq key (kw NAMED))
 	     (setq named t))
-	    ((eq name (kw PREDICATE))
-	     (setq predicate (first args)))
-	    ((eq name (kw PRINT-OBJECT))
-	     (setq print-object (first args)))
-	    ((eq name (kw PRINT-FUNCTION))
-	     (setq print-function (first args)))
-	    ((eq name (kw TYPE))
+	    ((eq key (kw PREDICATE))
+	     (when args
+	       (setq predicate (first args)
+		     predicate-p t)))
+	    ((or (eq key (kw PRINT-OBJECT)) (eq key (kw PRINT-FUNCTION)))
+	     (setq printer option))
+	    ((eq key (kw TYPE))
 	     (setq type (first args)))
 	    (t
-	     (ERROR "Unknown DEFSTRUCT option: ~S" name)))))
+	     (ERROR "Unknown DEFSTRUCT option: ~S" key)))))
 
-      (unless (SUBTYPEP type '(OR LIST VECTOR))
-	(ERROR "Invalid defstruct option :type ~S." type))
+      (cond
+	((null type)
+	 (when initial-offset
+	   (ERROR ":INITIAL-OFFSET requires :TYPE."))
+	 (setq size 1))
+	((not (SUBTYPEP type '(OR LIST VECTOR)))
+	 (ERROR "Invalid DEFSTRUCT option :TYPE ~S." type))
+	((not named)
+	 (when (and predicate-p predicate)
+	   (ERROR ":PREDICATE requires a named structure."))
+	 (setq predicate nil))
+	((and (consp type) (not (memq (second type) '(nil T *)))
+	      (not (TYPEP name (second type))))
+	 (ERROR "A :NAMED structure can't have the type ~S." type)))
 
-      ;; Provide a default constructor if appropriate.
-      (when (and (null constructors) (not no-constructor))
-	(setq constructors (list (cl:symcat "MAKE-" name))))
-
-      ;; Calculate the effective slot list.
-      (setq slots (mapcar #'canonicalize-slot slots))
+      ;; Each slot description gets the index of the slot.
+      (setq slots (mapcar #'parse-structure-slot slots))
       (when include
-	(let ((included-slots (struct-slots (first include))))
-	  (dolist (slot (rest include))
-	    (setq slot (canonicalize-slot slot))
-	    (setq included-slots
-		  (nsubstitute
-		   slot
-		   (find (slot-name slot) included-slots :key #'slot-name)
-		   included-slots)))
-	  (setq slots (append included-slots slots))))
+	(cl-destructuring-bind (&optional included-type included-size
+					  included-names included-accessors)
+	    (cddr (gethash (first include) *structure-info*))
+	  (setq accessors included-accessors)
+	  (when included-type
+	    (setq size included-size
+		  names included-names))
+	  (setq slots (append (include-structure-slots include) slots))))
+      (when initial-offset
+	(cl-incf size initial-offset))
+      (when (and type named)
+	(push (cons size name) names)
+	(cl-incf size))
+      (setq slots
+	    (mapcar (lambda (slot)
+		      (append (cl-subseq slot 0 4)
+			      (list (if (and type (nth 4 slot))
+					(nth 4 slot)
+				      (prog1 size (cl-incf size))))))
+		    slots))
+      (let* ((inherited accessors)
+	     (new (cl-loop
+		   for slot in slots
+		   for accessor = (cl:symcat conc-name (slot-name slot))
+		   ;; It may be the included structure's.
+		   unless (memq accessor inherited)
+		   collect (cons accessor slot))))
+	(setq accessors (append (mapcar #'car new) inherited))
 
-      ;; Calculate initial-offset and structure size.
-      (when (and initial-offset (not type))
-	(ERROR ":initial-offset used without :type"))
-      (unless initial-offset
-	(setq initial-offset 0))
-      (setq struct-size (+ initial-offset (length slots)))
-      (unless (and type (not named))
-	(incf struct-size))
-
-      ;; Provide a default predicate if appropriate.
-      (when (and type (not named) predicate)
-	(ERROR "error"))
-      (unless predicate
-	(setq predicate (cl:symcat name "-P")))
-
-      ;; Generate or process the lambda lists of the constructors.
-      (setq constructors
-	    (mapcar (lambda (constructor)
-		      (if (atom constructor)
-			  `(,constructor
-			    ,(lambda-list-with-defaults
-			      `(&KEY ,@(mapcar #'slot-name slots)) slots))
-			  `(,(first constructor)
-			    ,(lambda-list-with-defaults
-			      (second constructor) slots))))
-		    constructors))
-
-      ;; Macro expansion.
-      `(EVAL-WHEN (,(kw COMPILE-TOPLEVEL) ,(kw LOAD-TOPLEVEL) ,(kw EXECUTE))
+      `(PROGN
+	(EVAL-WHEN (,(kw COMPILE-TOPLEVEL) ,(kw LOAD-TOPLEVEL) ,(kw EXECUTE))
+	  (register-structure (QUOTE ,name)
+			      (QUOTE ,(cond
+					(include (first include))
+					((null type) 'STRUCTURE-OBJECT)))
+			      (QUOTE ,slots) (QUOTE ,type) ,size (QUOTE ,names)
+			      (QUOTE ,accessors))
+	  ,@(unless type
+	      `((ENSURE-CLASS
+		 (QUOTE ,name)
+		 ,(kw METACLASS) (QUOTE STRUCTURE-CLASS)
+		 ,(kw DIRECT-SUPERCLASSES)
+		 (QUOTE (,(if include (first include) 'STRUCTURE-OBJECT)))))))
 
 	;; Constructors.
-	,@(mapcar
-	    (lambda (constructor)
-	      `(DEFUN ,@constructor
-		 ,(subtypecase type
-		    (nil
-		     `(LET ((object (make-vector ,struct-size (QUOTE ,name))))
-		        ,@(let ((index initial-offset))
-			    (mapcar (lambda (slot)
-				      `(aset object ,(incf index)
-					     ,(slot-name-or-initval
-					       slot constructor)))
-				    slots))
-		        object))
-		    (VECTOR
-		     `(LET ((object (MAKE-ARRAY ,struct-size)))
-		        ,@(let ((index (1- initial-offset)))
-			    `(,@(when named
-				  `((SETF (AREF object ,(incf index))
-				          (QUOTE ,name))))
-			      ,@(mapcar (lambda (slot)
-					  `(SETF (AREF object ,(incf index))
-					         ,(slot-name-or-initval
-						   slot constructor)))
-					slots)))
-		        object))
-		    (LIST
-		     `(LIST ,@(make-list initial-offset nil)
-		            ,@(when named (list (list 'QUOTE name)))
-		            ,@(mapcar (lambda (slot)
-					(slot-name-or-initval
-					 slot constructor))
-				      slots))))))
-	    constructors)
+	,@(cl-loop
+	   for args in (or constructors '(nil))
+	   unless (and args (null (first args)))
+	   collect (structure-constructor
+		    (or args (list (cl:symcat "MAKE-" name)))
+		    slots type size names name))
 
 	;; Copier.
 	,@(when copier
 	   `((DEFUN ,copier (object)
-	       (copy-sequence object))))
+	       ,(if type
+		    '(COPY-SEQ object)
+		    `(IF (structure-instance-p object (QUOTE ,name))
+			 (copy-sequence object)
+			 (type-error object (QUOTE ,name)))))))
 
 	;; Predicate.
 	,@(when predicate
-	    (multiple-value-bind (type-predicate get-type)
-		(subtypecase type
-		  (nil        (values 'vectorp '(aref object 0)))
-		  (VECTOR     (values 'VECTORP `(AREF object ,initial-offset)))
-		  (LIST	      (values 'LISTP   `(NTH ,initial-offset object))))
-	      `((DEFUN ,predicate (object)
-		  (AND (,type-predicate object)
-		       (struct-subtypep ,get-type (QUOTE ,name))
-		       T)))))
-
-	;; Remember information about the slots.
-	(puthash (QUOTE ,name) (QUOTE (nil ,@slots)) *structure-info*)
-
-	;; Register the structure as a subtype of an included structure,
-	,@(when include
-	    `((add-struct-subtype (QUOTE ,(first include)) (QUOTE ,name))))
-
-	;; Define a new class (and type).
-	,@(unless type
-	    `((ENSURE-CLASS
-	       (QUOTE ,name)
-	       ,(kw METACLASS) (QUOTE STRUCTURE-CLASS)
-	       ,(kw DIRECT-SUPERCLASSES)
-	       (QUOTE (,(if include (first include) 'STRUCTURE-OBJECT))))))
+	    `((DEFUN ,predicate (object)
+		,(if type
+		     `(typed-structure-p object ,(car (first names))
+					 (QUOTE ,name))
+		     `(structure-instance-p object (QUOTE ,name))))))
 
 	;; Accessors.
-	,@(let ((index initial-offset))
-	    (when (or named (not type))
-	      (incf index))
-	    (mappend
-	     (lambda (slot)
-	       (multiple-value-bind (getter setter)
-		   (ecase type
-		     ((nil)
-		      (values `(aref object ,index)
-			      `(BACKQUOTE
-				(aset (COMMA object) ,index (COMMA new)))))
-		     (VECTOR
-		      (values `(AREF object ,index)
-			      `(BACKQUOTE
-				(SETF (AREF (COMMA object) ,index)
-				      (COMMA new)))))
-		     (LIST
-		      (values `(NTH ,index object)
-			      `(BACKQUOTE
-				(SETF (NTH ,index (COMMA object))
-				      (COMMA new))))))
-		 (incf index)
-		 (let ((name (cl:symcat conc-name (slot-name slot))))
-		   `((DEFUN ,name (object) ,getter)
-		     ,@(unless (slot-read-only-p slot)
-		         `((DEFSETF ,name (object) (new) ,setter)))))))
-	       slots))
+	,@(mappend
+	   (lambda (definition)
+	     (cl-destructuring-bind (accessor . slot) definition
+	       (let ((index (nth 4 slot)))
+		 `((DEFUN ,accessor (object)
+		     ,(cond
+			((null type)
+			 `(IF (AND (vectorp object)
+				   (EQ (aref object 0) (QUOTE ,name)))
+			      (aref object ,index)
+			      (structure-ref object ,index (QUOTE ,name))))
+			((eq type 'LIST)
+			 `(NTH ,index object))
+			(t
+			 `(AREF object ,index))))
+		   ,@(unless (slot-read-only-p slot)
+		       `((EVAL-WHEN (,(kw COMPILE-TOPLEVEL)
+				     ,(kw LOAD-TOPLEVEL) ,(kw EXECUTE))
+			   (define-structure-setter
+			    (QUOTE ,accessor) ,index (QUOTE ,name)
+			    (QUOTE ,type)))))))))
+	   new)
 
-	;; Finally, return structure name.
-	(QUOTE ,name)))))
+	,@(when printer
+	    (with-gensyms (object stream)
+	      `((DEFMETHOD PRINT-OBJECT ((,object ,name) ,stream)
+		  ,(cond
+		     ((null (cdr-safe printer))
+		      `(CALL-NEXT-METHOD))
+		     (t
+		      `(FUNCALL (FUNCTION ,(second printer)) ,object ,stream
+				,@(when (eq (first printer) (kw PRINT-FUNCTION))
+				    '(0)))))))))
+	,@(when documentation
+	    `((set-documentation (QUOTE ,name) (QUOTE STRUCTURE)
+				 ,documentation)))
+	(QUOTE ,name))))))
 
 (defun COPY-STRUCTURE (object)
   (copy-sequence object))

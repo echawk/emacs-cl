@@ -178,7 +178,7 @@
 (defstruct (std-instance (:constructor allocate-std-instance (class slots))
                    #+kcl (:constructor make-std-instance-for-sharp-s)
                          (:predicate std-instance-p)
-                         (:print-function print-std-instance))
+                         #-emacs-cl (:print-function print-std-instance))
   class
   slots)
 
