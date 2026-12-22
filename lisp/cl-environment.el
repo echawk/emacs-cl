@@ -203,7 +203,7 @@
        (FORMAT stream "~%Fill pointer: ~A" (FILL-POINTER object))))
     ((VECTORP object)
      (FORMAT stream "~&~S is a vector of length ~D." object (LENGTH object))
-     (when (vectorp object)
+     (when (ARRAY-HAS-FILL-POINTER-P object)
        (FORMAT stream "~%Fill pointer: ~A" (FILL-POINTER object))))
     ((ARRAYP object)
      (FORMAT stream "~&~S is an array with dimensions ~A."

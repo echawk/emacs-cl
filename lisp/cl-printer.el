@@ -448,9 +448,7 @@
     (WRITE-CHAR (ch 35) stream)
     (print-integer (LENGTH dims) stream)
     (WRITE-CHAR (ch 65) stream)
-    (if (zerop (LENGTH dims))
-	(WRITE-CHAR (ch 48) stream)
-	(print-array-elts array stream dims '()))))
+    (print-array-elts array stream dims '())))
 
 (defun print-array-elts (array stream dims indices)
   (if (null dims)

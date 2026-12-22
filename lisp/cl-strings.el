@@ -21,18 +21,12 @@
     ((SIMPLE-STRING-P string)
      (SCHAR string index))
     ((STRINGP string)
-     (CHAR (vector-storage string) (+ index (or (vector-offset string) 0))))
+     (ROW-MAJOR-AREF string index))
     (t
      (type-error string 'STRING))))
 
 (defsetf CHAR (string index) (char)
-  `(cond
-    ((SIMPLE-STRING-P ,string)
-     (setf (SCHAR ,string ,index) ,char))
-    ((STRINGP ,string)
-     (SET-CHAR ,char ,string ,index))
-    (t
-     (type-error ,string 'STRING))))
+  `(SET-CHAR ,char ,string ,index))
 
 (DEFINE-SETF-EXPANDER CHAR (string index)
   (let ((obj (gensym))
@@ -49,7 +43,7 @@
     ((SIMPLE-STRING-P string)
      (SET-SCHAR char string index))
     ((STRINGP string)
-     (SET-CHAR char (vector-storage string) (+ index (or (vector-offset string) 0))))
+     (set-row-major-aref string index char))
     (t
      (type-error string 'STRING))))
 

@@ -138,7 +138,7 @@ although ERROR's own TYPEP predicate only knows the built-in conditions."
 
 (defun expand-type (orig-type env)
   (if (classp orig-type)
-      (clos-call "CLASS-NAME" orig-type)
+      (expand-type (clos-call "CLASS-NAME" orig-type) env)
       (let* ((type (ensure-list orig-type))
 	     (fn (gethash (first type) *deftype-expanders*)))
 	(if fn
@@ -301,7 +301,7 @@ although ERROR's own TYPEP predicate only knows the built-in conditions."
 			    'KEYWORD
 			    'SYMBOL))
        (vector
-	(case (aref object 0)
+	(case (if (> (length object) 0) (aref object 0))
 	  (ARRAY	`(ARRAY T ,(array-dims object)))
 	  (BIGNUM	(if (MINUSP object)
 			    'BIGNUM
@@ -316,6 +316,8 @@ although ERROR's own TYPEP predicate only knows the built-in conditions."
 	  (RATIO	'RATIO)
 	  (SIMPLE-VECTOR
 			`(SIMPLE-VECTOR ,(1- (length object))))
+	  (nil-array	`(ARRAY nil ,(array-dims object)))
+	  (nil-vector	`(VECTOR nil ,(vector-size object)))
 	  (STRING	`(STRING ,(vector-size object)))
 	  (VECTOR	`(VECTOR T ,(vector-size object)))
 	  (t		(aref object 0))))

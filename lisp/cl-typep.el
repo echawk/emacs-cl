@@ -138,9 +138,7 @@
   (cl:values (FUNCALL fn object)))
 
 (define-typep (object (SIMPLE-ARRAY &optional (type star) (dims star)) env)
-  (and (or (bit-vector-p object)
-	   (stringp object)
-	   (SIMPLE-VECTOR-P object))
+  (and (simple-array-p object)
        (TYPEP object (list 'ARRAY type dims) env)))
 
 (define-typep (object (SINGLE-FLOAT &optional (low star) (high star)) env)
@@ -161,7 +159,11 @@
 
 
 
+;;; Expanding the type or calling a predicate may leave more values.
 (defun TYPEP (object type &optional env)
+  (cl:values (typep-1 object type env)))
+
+(defun typep-1 (object type env)
   (setq type (expand-type type env))
   (cond
     ((consp type)
