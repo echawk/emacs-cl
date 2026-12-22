@@ -1,4 +1,4 @@
-;;;; -*- mode: emacs-lisp; lexical-binding: nil -*-
+;;;; -*- mode: emacs-lisp; lexical-binding: t -*-
 ;;;
 ;;; Copyright (C) 2003, 2004 Lars Brinkhoff.
 ;;; This file implements operators in chapter 24, System Construction.
