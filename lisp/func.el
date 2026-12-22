@@ -165,6 +165,12 @@
       `(keyword ,(symbol-name sym))
       `(INTERN ,(symbol-name sym) ,(PACKAGE-NAME (SYMBOL-PACKAGE sym)))))
 
+;;; Looking up the symbols at every call would take longer than the rest of
+;;; the processing of keyword arguments.
+(defvar emacs-cl-keyword-lists (make-hash-table :test 'eq :weakness 'key)
+  "Maps constant lists of forms in expanded functions to lists of the symbols
+which the forms return.")
+
 (defun keyword-assignments (lambda-list env)
   (let ((allow-other-keys-p (memq '&ALLOW-OTHER-KEYS lambda-list))
 	(temp (gensym))
@@ -174,7 +180,11 @@
 	(keys (lambda-list-keys lambda-list))
 	(bindings (lambda-list-keyword-bindings lambda-list env)))
     (when keys
-      (let* ((keyword-list `(list ,@(mapcar #'load-time-symbol keys)))
+      (let* ((keyword-list
+	      (let ((forms (mapcar #'load-time-symbol keys)))
+		`(or (gethash ',forms emacs-cl-keyword-lists)
+		     (puthash ',forms (list ,@forms)
+			      emacs-cl-keyword-lists))))
 	      (allow-other-keys `(emacs-cl-keyword "ALLOW-OTHER-KEYS"))
 	     (assignments
 	      (let ((i -1))
@@ -188,7 +198,9 @@
 	     (body
 	      `((while ,rest-sym
 		  (let* ((,key (pop ,rest-sym))
-                         (,temp (position ,key ,keyword-list))
+                         (,temp (memq ,key ,keyword-list))
+			 (,temp (and ,temp
+				     (- ,(length keys) (length ,temp))))
                          ,val)
 		    ,@(unless allow-other-keys-p
 		       `((unless (or ,temp (eq ,key ,allow-other-keys) ,allow)
