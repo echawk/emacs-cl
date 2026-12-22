@@ -38,6 +38,20 @@ Khazern supplies `CL:LOOP` and `CL:LOOP-FINISH` at startup. The host expander
 still handles LOOP forms encountered while running Khazern's own expander.
 The bootstrap records the loaded libraries in `*FEATURES*`.
 
+Printing is shared between the host and three libraries. lisp/cl-printer.el
+prints objects, detects circularity and defines the standard functions.
+lisp/cl-format.el interprets control strings that need only ~A ~S ~W ~D ~B
+~O ~X, ~R with a radix, ~C ~% ~& ~| ~~ ~P ~* ~? ~{ ~[ ~^ and ~newline.
+Invistra parses and interprets all others, and Inravina does the pretty
+printing. contrib/printing-emcl.lisp connects them, with a client whose
+Incless operations call the host printer. The build compiles these libraries
+(emacs-cl-printing-files in lisp/bootstrap-cl.el), and
+emacs-cl-require-printing loads them on first use, because that takes a
+second or two. Anything that the implementation itself prints, such
+as error messages, should therefore stay within the simple directives.
+They need a few functions of Quaviver, which contrib/quaviver-host-emcl.lisp
+computes from Emacs's own float digits and integers.
+
 CLOS is provided by Closette (lisp/closette.lisp), loaded before the SICL
 libraries in load-cl.el. Its private helpers live in the
 CLOSETTE package. emacs-cl represents symbols in packages other than
@@ -96,8 +110,9 @@ integrating them. Keep compatibility changes under `patches/`.
   group and an around group. This exercises the Clostrophilia expander
   and the runtime's effective method dispatch.
   [Ctype reference manual](https://quickref.common-lisp.net/ctype.html)
-* Incless, Inravina, and Invistra provide printing, pretty printing, and
-  FORMAT. The `nontrivial-gray-streams` adapter provides the Gray stream
+* Inravina and Invistra provide pretty printing and FORMAT, with Incless's
+  client protocol between them and the host printer. The
+  `nontrivial-gray-streams` adapter provides the Gray stream
   base classes and connects their methods to `CL` stream operations.
   `make trivial-gray-streams` prepares upstream's portable
   `trivial-gray-streams` system using a compatibility patch.
@@ -138,10 +153,10 @@ following entry points.
 | Component | Verified behavior or blocker |
 | --- | --- |
 | Eclector | Compiled and loaded the reader, readtables and parse-result code. The reader handled a radix literal and a cyclic labeled object. |
-| Quaviver | Compiled and loaded the binary64 adapter. Finite values, subnormals and signed zero round-tripped. |
+| Quaviver | Compiled and loaded the binary64 adapter. Loading math/log-expt.lisp took 70 seconds with the byte compiler, which is why printing does not use it. Finite values, subnormals and signed zero round-tripped. |
 | Clostrophilia | Startup installs its long-form method-combination expander. The full class hierarchy requires the `BUILT-IN-CLASS` metaclass to define its root class. |
 | Ctype | Compiled and loaded the type implementation and extrinsic interface in a native probe with the host character-range scan limited to ASCII. |
-| Incless, Inravina and Invistra | Compiled and loaded the extrinsic printer stack. The FORMAT iteration probe reached an argument-count error in `FORMAT-AESTHETIC`. |
+| Incless, Inravina and Invistra | Loaded on first use for pretty printing and FORMAT. The extrinsic systems also compile and load. Upstream's `%FORMAT-FLOAT` handles floats only on the implementations it knows, so contrib/printing-emcl.lisp replaces it. |
 | trivial-gray-streams | Patched upstream's implementation selection and verified all 23 Gray dispatch cases, including a separate read-sequence check. |
 | Buoy | The pinned simulation system loads with Quaviver already available. Exact `ROUND` and ratio comparisons let the square-root initialization complete. Float conversion and a sine identity passed the simulation smoke test. |
 | Maclina | Loaded the pinned base, compiler, and cross-VM source files. Callable class instances retain their slots when their underlying function changes. |
