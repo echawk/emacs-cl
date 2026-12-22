@@ -127,11 +127,13 @@
   (let ((condition (condition datum args 'SIMPLE-CONDITION)))
     (when (TYPEP condition *BREAK-ON-SIGNALS*)
       (INVOKE-DEBUGGER condition))
-    (let ((handler (ASSOC condition *condition-handler-alist*
-			  (kw TEST) #'TYPEP)))
-      (when handler
-	(let ((*condition-handler-alist* (cddr handler)))
-	  (FUNCALL (cadr handler) condition))))
+    ;; A handler that returns declines to handle the condition.
+    (let ((handlers *condition-handler-alist*))
+      (while handlers
+	(let ((handler (pop handlers)))
+	  (when (TYPEP condition (car handler))
+	    (let ((*condition-handler-alist* (cddr handler)))
+	      (FUNCALL (cadr handler) condition))))))
     nil))
 
 (DEFINE-CONDITION SIMPLE-CONDITION (CONDITION) (format args))
