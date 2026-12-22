@@ -1607,6 +1607,11 @@
         (integer-length -1) (integer-length -4))
   (#t nil #t nil 0 2))
 
+(deftest "incf evaluates the delta before reading the place"
+  (let ((x 0) (y 10))
+    (list (incf x (setf x 1)) x (decf y (setf y 3)) (incf y 1/2)))
+  (2 2 0 1/2))
+
 (deftest "byte places"
   (let ((x 5) (y 5))
     (setf (ldb (byte 2 1) x) 1 (mask-field (byte 2 1) y) 0)

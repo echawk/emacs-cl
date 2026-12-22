@@ -669,29 +669,28 @@ as A and B."
     (psetq y (% x y) x y))
   (abs x))
 
-(cl:defmacro INCF (place &optional delta &environment env)
-  (unless delta
-    (setq delta 1))
+(defun increment-expansion (function place delta env)
+  "Expand INCF or DECF with FUNCTION, whose name is a string, and DELTA."
   (MULTIPLE-VALUE-BIND (temps values variables setter getter)
       (GET-SETF-EXPANSION place env)
-    `(LET* (,@(MAPCAR #'list temps values)
-	    (,(first variables)
-	     ,(if (eq delta 1)
-		  `(,(INTERN "1+" *cl-package*) ,getter)
-		  `(,(INTERN "+" *cl-package*) ,getter ,delta))))
-       ,setter)))
+    (with-gensyms (temp)
+      ;; DELTA is evaluated before PLACE is read.
+      (let ((bindings (MAPCAR #'list temps values)))
+	(unless (or (null delta) (numberp delta))
+	  (setq bindings (append bindings `((,temp ,delta)))
+		delta temp))
+	`(LET* (,@bindings
+		(,(first variables)
+		 ,(if (memq delta '(nil 1))
+		      `(,(INTERN (concat "1" function) *cl-package*) ,getter)
+		      `(,(INTERN function *cl-package*) ,getter ,delta))))
+	   ,setter)))))
+
+(cl:defmacro INCF (place &optional delta &environment env)
+  (increment-expansion "+" place delta env))
 
 (cl:defmacro DECF (place &optional delta &environment env)
-  (unless delta
-    (setq delta 1))
-  (MULTIPLE-VALUE-BIND (temps values variables setter getter)
-      (GET-SETF-EXPANSION place env)
-    `(LET* (,@(MAPCAR #'list temps values)
-	    (,(first variables)
-	     ,(if (eq delta 1)
-		  `(,(INTERN "1-" *cl-package*) ,getter)
-		  `(,(INTERN "-" *cl-package*) ,getter ,delta))))
-       ,setter)))
+  (increment-expansion "-" place delta env))
 
 (defun LCM (&rest numbers)
   (let ((lcm 1))
