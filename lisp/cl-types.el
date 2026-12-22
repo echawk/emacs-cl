@@ -168,9 +168,8 @@ KEYWORDS has those accepted, or is T if any are."
 (defun clos-funcallable-object (function)
   (car (gethash function clos-funcallable-objects)))
 
-;;; BUILT-IN-CLASS-OF asks this first, because its own TYPECASE is slow.
 (defun built-in-class-name (object)
-  "The name of the class of OBJECT if its representation alone tells, or nil."
+  "The name of the class of OBJECT, which isn't a CLOS instance, or nil."
   (cond
     ((null object) 'NULL)
     ((symbolp object) 'SYMBOL)
@@ -180,11 +179,15 @@ KEYWORDS has those accepted, or is T if any are."
     ((stringp object) 'STRING)
     ((hash-table-p object) 'HASH-TABLE)
     ((and (vectorp object) (> (length object) 0))
-     (case (aref object 0)
-       (CHARACTER 'CHARACTER)
-       (STRING 'STRING)
-       (RATIO 'RATIO)
-       (COMPLEX 'COMPLEX)))))
+     (let ((tag (aref object 0)))
+       (case tag
+	 ((SIMPLE-VECTOR VECTOR) 'VECTOR)
+	 ((bit-array char-array nil-array) 'ARRAY)
+	 (nil-vector 'STRING)
+	 (INTERPRETED-FUNCTION 'FUNCTION)
+	 (t tag))))
+    ((bit-vector-p object) 'BIT-VECTOR)
+    ((functionp object) 'FUNCTION)))
 
 (defun clos-instance-p (object)
   (clos-raw-instance-p (or (clos-funcallable-object object) object)))

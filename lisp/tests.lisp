@@ -1126,7 +1126,7 @@
 
 (deftest "defclass"
   (let ((foo-class (defclass foo () ()))
-	(bar-class (defclass bar (foo) () ()))
+	(bar-class (defclass bar (foo) ()))
 	(foo-instance (make-instance 'foo))
 	(bar-instance (make-instance 'bar)))
     (and (typep foo-class t)
@@ -1924,6 +1924,102 @@
   (list (changed-arguments-function 4)
         (handler-case (changed-arguments-function 3) (error () :error)))
   (2 :error))
+
+(defmethod update-instance-for-redefined-class :before
+    ((instance standard-object) added discarded plist &rest initargs)
+  (declare (ignore initargs))
+  (when (slot-exists-p instance 'updates)
+    (setf (slot-value instance 'updates) (list added discarded plist))))
+
+(deftest "class redefinition"
+  (let* ((class (eval '(defclass redefined-class ()
+                        ((a :initarg :a :reader redefined-class-a) (b :initform 2)
+                         (updates :initform nil)
+                         (s :allocation :class :initform 5)))))
+         (child (eval '(defclass redefined-class-child (redefined-class) ())))
+         (object (make-instance child :a 1)))
+    (setf (slot-value object 's) 6)
+    (list (eq class (eval '(defclass redefined-class ()
+                            ((b :initform 3) (c :initform 4)
+                             (updates :initform nil)
+                             (s :allocation :class :initform 7)))))
+          (eq (class-of object) child)
+          (slot-value object 'c)
+          (slot-value object 'b)
+          (slot-value object 's)
+          (slot-exists-p object 'a)
+          (slot-value object 'updates)
+          (handler-case (funcall 'redefined-class-a object)
+            (error () :no-reader))))
+  (#t #t 4 2 6 nil ((c) (a) (a 1)) :no-reader))
+
+(deftest "superclasses defined later"
+  (progn
+    (setf (find-class 'later-class) nil)
+    (eval '(defclass earlier-class (later-class) ((b :initform 2))))
+    (list (find-class 'later-class nil)
+          (handler-case (make-instance 'earlier-class) (error () :undefined))
+          (progn (eval '(defclass later-class () ((a :initform 1))))
+                 (let ((object (make-instance 'earlier-class)))
+                   (list (slot-value object 'a) (slot-value object 'b)
+                         (typep object 'later-class))))
+          (handler-case (eval '(defclass later-class (earlier-class) ()))
+            (error () :circular))))
+  (nil :undefined (1 2 #t) :circular))
+
+(deftest "invalid class definitions"
+  (mapcar (lambda (form)
+            (handler-case (progn (eval form) nil)
+              (program-error () t)))
+          '((defclass invalid-class () (a (a)))
+            (defclass invalid-class () ((a :initform 1 :initform 2)))
+            (defclass invalid-class () ((a :no-such-option 1)))
+            (defclass invalid-class () () (:no-such-option 1))
+            (defclass invalid-class () () (:default-initargs :a 1 :a 2))
+            (defclass integer () ())))
+  (#t #t #t #t #t #t))
+
+(defclass initarg-class () ((a :initarg :a :initform 0)))
+(defclass initarg-class-child (initarg-class) ())
+(defmethod initialize-instance :after ((object initarg-class-child) &key extra)
+  (when extra (setf (slot-value object 'a) extra)))
+(defmethod reinitialize-instance :after ((object initarg-class) &key again)
+  (declare (ignore again)))
+
+(deftest "validity of initialization arguments"
+  (flet ((try (function &rest args)
+           (handler-case (slot-value (apply function args) 'a)
+             (error () :error))))
+    (let ((object (make-instance 'initarg-class)))
+      (list (try 'make-instance 'initarg-class :a 1)
+            (try 'make-instance 'initarg-class :extra 1)
+            (try 'make-instance 'initarg-class :extra 1 :allow-other-keys t)
+            (try 'make-instance 'initarg-class-child :extra 1)
+            (try 'reinitialize-instance object :again 1)
+            (try 'reinitialize-instance object :extra 1)
+            (try 'change-class object 'initarg-class-child :again 1)
+            (try 'change-class object 'initarg-class-child :a 2))))
+  (1 :error 0 1 0 :error :error 2))
+
+(deftest "make-load-form-saving-slots"
+  (flet ((copy (object &rest args)
+           (multiple-value-bind (create initialize)
+               (apply #'make-load-form-saving-slots object args)
+             (let ((new (eval create)))
+               (eval (subst new object initialize))
+               new))))
+    (list (slot-value (copy (make-instance 'initarg-class :a '(x))) 'a)
+          (slot-boundp (copy (make-instance 'initarg-class) :slot-names '()) 'a)
+          (metaobject-structure-b (copy (make-metaobject-structure :b 3)))))
+  ((x) nil 3))
+
+(deftest "classes of built-in objects"
+  (mapcar (lambda (object) (class-name (class-of object)))
+          (list (vector 1) (make-array 2 :fill-pointer 1) (make-array '(1 1))
+                "a" #*1 (make-array 1 :element-type nil) #'car (lambda (x) x)
+                1/2 nil *readtable* (make-condition 'type-error)))
+  (vector vector array string bit-vector string function function
+   ratio null readtable type-error))
 
 (defgeneric many-values-method (x))
 (defmethod many-values-method ((x integer)) (values x 2 3))
