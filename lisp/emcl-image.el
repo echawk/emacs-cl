@@ -55,6 +55,10 @@ Emacs can't save tables that use one of our own tests.")
 	     (setq function (cdr function)))
 	   (when (subr-native-elisp-p function)
 	     (puthash (subr-native-comp-unit function) t units)))))
+      ;; Nothing but closures may refer to the others.
+      (when (boundp 'comp-loaded-comp-units-h)
+	(maphash (lambda (file unit) (puthash unit t units))
+		 comp-loaded-comp-units-h))
       (maphash
        (lambda (unit value)
 	 (let ((file (file-relative-name (native-comp-unit-file unit)
@@ -84,8 +88,12 @@ Emacs can't save tables that use one of our own tests.")
       (emcl-image-fix-native-code)
       ;; Replace the image in one step, in case it's in use.
       (let ((temporary (concat image ".new")))
-	(dump-emacs-portable temporary)
-	(rename-file temporary image t)))))
+	(unwind-protect
+	    (progn
+	      (dump-emacs-portable temporary)
+	      (rename-file temporary image t))
+	  (when (file-exists-p temporary)
+	    (delete-file temporary)))))))
 
 (defun emcl-image-restore ()
   "Set what depends on the running Emacs, or can't be saved."
