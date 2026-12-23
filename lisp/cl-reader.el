@@ -68,7 +68,13 @@
 (defun read-token-codes (stream codes preserve-whitespace)
   "Read the rest of a token.  CODES are those read so far, in reverse."
   (let ((char nil)
-	(done nil))
+	(done nil)
+	(syntax (READTABLE-SYNTAX-TYPE *READTABLE*)))
+    (scan-stream (input-stream stream)
+		 (lambda (code)
+		   (when (memq (aref syntax code)
+			       '(:constituent :non-terminating-macro))
+		     (push code codes))))
     (while (not (or done
 		    (eq (setq char (READ-CHAR stream nil :eof T)) :eof)))
       (case (char-syntx char)
@@ -139,12 +145,15 @@
 (defun process-token (codes stream)
   "Return the object which a token stands for, or dot-token."
   (cond
-    ((and (memq 46 codes) (cl-every (lambda (code) (eq code 46)) codes))
+    ((and (eq (car codes) 46) (cl-every (lambda (code) (eq code 46)) codes))
      (when (rest codes)
        (reader-error stream "A token consists of only dots."))
      dot-token)
     ;; Characters with the constituent trait "invalid".
-    ((cl-find-if (lambda (code) (memq code '(8 9 10 12 13 32 127))) codes)
+    ((let ((tail codes))
+       (while (and tail (not (memq (car tail) '(8 9 10 12 13 32 127))))
+	 (setq tail (cdr tail)))
+       tail)
      (reader-error stream "A token contains an invalid character."))
     ((memq 58 codes)
      (qualified-symbol codes stream))
@@ -197,6 +206,11 @@
 	   (reader-error stream "There's no external symbol named ~S in ~A."
 			 name (PACKAGE-NAME package))))))))
 
+(defun skip-whitespace (stream)
+  (let ((syntax (READTABLE-SYNTAX-TYPE *READTABLE*)))
+    (scan-stream (input-stream stream)
+		 (lambda (code) (eq (aref syntax code) :whitespace)))))
+
 (defun read1 (stream eof-error-p eof-value recursive-p preserve-whitespace
 	      &optional in-list)
   "Read an object.  If IN-LIST is true, a second value of t says that a
@@ -213,6 +227,7 @@ macro character didn't return an object, and the object may be dot-token."
 	 (setq object (end-of-file (input-stream stream)
 				   eof-error-p eof-value)))
 	(:whitespace
+	 (skip-whitespace stream)
 	 (setq done nil))
 	((:terminating-macro :non-terminating-macro)
 	 (let ((values (MULTIPLE-VALUE-LIST
@@ -246,7 +261,9 @@ may be dotted if DOT-ALLOWED is true."
 	(tail nil)
 	(dot nil)
 	(stream (input-stream stream)))
-    (while (not (CHAR= (PEEK-CHAR T stream T nil T) delimiter))
+    (while (progn
+	     (skip-whitespace stream)
+	     (not (CHAR= (PEEK-CHAR T stream T nil T) delimiter)))
       (MULTIPLE-VALUE-BIND (object nothing) (read1 stream T nil T T t)
 	(cond
 	  ((or nothing *READ-SUPPRESS*))
@@ -490,7 +507,14 @@ may be dotted if DOT-ALLOWED is true."
 (defun double-quote-reader (stream double-quote-char)
   (let ((codes nil)
 	(end (CHAR-CODE double-quote-char))
+	(syntax (READTABLE-SYNTAX-TYPE *READTABLE*))
 	char)
+    (scan-stream (input-stream stream)
+		 (lambda (code)
+		   (unless (or (eq code end)
+			       (eq (aref syntax code) :single-escape))
+		     (push code codes)
+		     t)))
     (while (not (eq (CHAR-CODE (setq char (READ-CHAR stream T nil T))) end))
       (when (eq (char-syntx char) :single-escape)
 	(setq char (READ-CHAR stream T nil T)))
@@ -527,6 +551,7 @@ may be dotted if DOT-ALLOWED is true."
 	   (cl:values (list 'COMMA object))))))))
 
 (defun semicolon-reader (stream ch)
+  (scan-stream (input-stream stream) (lambda (code) (not (eq code 10))))
   (do ()
       ((ch= (READ-CHAR stream nil (ch 10) T) 10)
        (cl:values))))
@@ -772,6 +797,11 @@ may be dotted if DOT-ALLOWED is true."
 	(last nil)
 	(code nil))
     (while (> level 0)
+      (scan-stream (input-stream stream)
+		   (lambda (code)
+		     (unless (memq code '(35 124))
+		       (setq last nil)
+		       t)))
       (setq code (CHAR-CODE (READ-CHAR stream T nil T)))
       (cond
 	((and (eq last 35) (eq code 124))

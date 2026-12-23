@@ -44,7 +44,9 @@
 
 (defun gray-stream-p (stream)
   (and *gray-stream-class*
-       (clos-instance-p stream)
+       (if (vectorp stream)
+	   (clos-raw-instance-p stream)
+	 (clos-instance-p stream))
        (clos-typep stream *gray-stream-class*)))
 
 (defun gray-input-stream-p (stream)
@@ -297,6 +299,32 @@ itself."
     (and input
 	 (or (gray-stream-p input) (STREAM-read-fn input))
 	 'T)))
+
+;;; The reader takes runs of characters from strings and files this way,
+;;; because calling READ-CHAR for each takes much longer.
+(defun scan-stream (stream fn)
+  "Read characters from STREAM while FN returns true for their codes.
+If it isn't an ordinary string or file stream, don't read any."
+  (when (and (vectorp stream)
+	     (memq (aref stream 0) '(STRING-STREAM FILE-STREAM))
+	     (null (STREAM-unread-buffer stream))
+	     (STREAM-openp stream))
+    (cl-case (STREAM-read-fn stream)
+      (read-string-char
+       (let ((position (STREAM-position stream))
+	     (end (STREAM-end stream))
+	     (string (STREAM-content stream)))
+	 (while (and (< position end) (funcall fn (aref string position)))
+	   (setq position (1+ position)))
+	 (setf (STREAM-position stream) position)))
+      (read-file-char
+       (with-current-buffer (STREAM-content stream)
+	 (let ((position (1+ (STREAM-position stream)))
+	       (end (1+ (buffer-size))))
+	   (while (and (< position end) (funcall fn (char-after position)))
+	     (setq position (1+ position)))
+	   (setf (STREAM-position stream) (1- position)))))))
+  nil)
 
 (defun unread-native-char (char stream)
   (cond
