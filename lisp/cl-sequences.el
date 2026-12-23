@@ -691,6 +691,16 @@ element of another."
 		       START END COUNT FROM-END))
 
 (defun CONCATENATE (type &rest sequences)
+  (or (and (memq type '(STRING SIMPLE-STRING))
+	   (every (lambda (sequence)
+		    (and (stringp sequence)
+			 (or (multibyte-string-p sequence)
+			     (ascii-string-p sequence))))
+		  sequences)
+	   (apply #'concat sequences))
+      (concatenate-lists type sequences)))
+
+(defun concatenate-lists (type sequences)
   (sequence-from-list (apply #'append
 			     (nconc (mapcar (lambda (seq)
 					      (if (consp seq)

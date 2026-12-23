@@ -107,11 +107,16 @@ The host can call the function through that symbol.")
 				(BLOCK ,(function-block-name name)
 				  ,@body))))))
 
+(defvar *structure-accessors* (make-hash-table :test 'eq)
+  "Maps the accessors of structures that aren't lists or arrays to the index of
+the slot and the quoted name of the structure.")
+
 (defun set-fun (name fn)
   (cond
     ((symbolp name)
      ;; The host can call any function through its name.
-     (fset name (el-function fn)))
+     (fset name (el-function fn))
+     (remhash name *structure-accessors*))
     ((setf-name-p name)
      (set-setf-definition (second name) fn))
     (t
@@ -164,6 +169,7 @@ The host can call the function through that symbol.")
 (defsetf FDEFINITION (name) (fn)
   `(cond
     ((symbolp ,name)
+     (remhash ,name *structure-accessors*)
      (fset ,name (el-function ,fn)))
     ((setf-name-p ,name)
      (set-setf-definition (second ,name) ,fn))
@@ -186,6 +192,7 @@ The host can call the function through that symbol.")
   (cond
     ((symbolp name)
      (fmakunbound name)
+     (remhash name *structure-accessors*)
      (remhash name *macro-functions*))
     ((setf-name-p name)
      (set-setf-definition (second name) nil))

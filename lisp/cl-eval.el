@@ -367,10 +367,11 @@
   (throw (eval-with-env tag env) (eval-with-env form env)))
 
 (define-special-operator UNWIND-PROTECT (protected &rest cleanups) env
-  (let (ntmp mtmp)
-    (prog1 (unwind-protect (prog1 (eval-with-env protected env)
-			     (setq ntmp nvals mtmp mvals))
-	     (eval-body cleanups env))
+  (unwind-protect (eval-with-env protected env)
+    ;; A THROW through here may carry several values.
+    (let ((ntmp nvals)
+	  (mtmp mvals))
+      (eval-body cleanups env)
       (setq nvals ntmp mvals mtmp))))
 
 

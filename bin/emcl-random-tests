@@ -1,0 +1,35 @@
+#!/bin/sh
+# Test the compiler with random programs from the ANSI suite.
+#
+#   bin/emcl-random-tests [SECONDS [REPETITIONS]]
+#
+# SECONDS (60) is how long to compare compiled programs with evaluated ones,
+# and REPETITIONS (200) how often to run each test of random types.
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d "${TMPDIR:-/tmp}/emcl-random.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+git -C "$root/ansi-test" archive -o "$work/suite.tar" HEAD
+tar -xf "$work/suite.tar" -C "$work"
+cd "$work"
+export RANDOM_SECONDS="${1:-60}" RANDOM_REPETITIONS="${2:-200}"
+
+# Compile the suite's own files once.
+"$root/bin/emcl" --non-interactive --load gclload1.lsp > log 2>&1 || {
+  cat log
+  exit 1
+}
+pids=
+for part in 0 1 2 3 4; do
+  RANDOM_PART=$part "$root/bin/emcl" --non-interactive \
+    --load "$root/contrib/ansi-random.lisp" > "log$part" 2>&1 &
+  pids="$pids $!"
+done
+status=0
+for pid in $pids; do
+  wait "$pid" || status=1
+done
+grep -hv '^Loading' log[0-4] | grep -v '^ *$' || status=1
+exit $status

@@ -82,8 +82,11 @@ like the reals X and Y."
 		(* (NUMERATOR y) (DENOMINATOR x)))))))
 
 (defun cl:= (number &rest numbers)
-  (check-number number)
-  (truth (every (lambda (n) (binary= number n)) numbers)))
+  (if (and numbers (null (cdr numbers))
+	   (numberp number) (numberp (car numbers)))
+      (truth (= number (car numbers)))
+      (check-number number)
+      (truth (every (lambda (n) (binary= number n)) numbers))))
 
 (defun binary= (num1 num2)
   (cond
@@ -115,27 +118,33 @@ like the reals X and Y."
     (setq number (pop numbers)))
   (null numbers))
 
-(defun cl:< (number &rest numbers)
-  (truth (monotonic-p #'binary< number numbers)))
+;; Most calls, such as those by SORT, have two numbers of the host.
+(defmacro defun-comparison (name operator function)
+  "Define the comparison NAME of any number of numbers.
+OPERATOR compares two numbers of the host, and FUNCTION any two."
+  `(defun ,name (number &rest numbers)
+     (if (and numbers (null (cdr numbers))
+	      (numberp number) (numberp (car numbers)))
+	 (truth (,operator number (car numbers)))
+	 (truth (monotonic-p ,function number numbers)))))
+
+(defun-comparison cl:< < #'binary<)
 
 (defun binary< (num1 num2)
   (if (and (numberp num1) (numberp num2))
       (truth (< num1 num2))
       (truth (compare-ratios #'< num1 num2))))
 
-(defun cl:> (number &rest numbers)
-  (truth (monotonic-p (lambda (x y) (binary< y x)) number numbers)))
+(defun-comparison cl:> > (lambda (x y) (binary< y x)))
 
-(defun cl:<= (number &rest numbers)
-  (truth (monotonic-p #'binary<= number numbers)))
+(defun-comparison cl:<= <= #'binary<=)
 
 (defun binary<= (num1 num2)
   (if (and (numberp num1) (numberp num2))
       (truth (<= num1 num2))
       (truth (compare-ratios #'<= num1 num2))))
 
-(defun cl:>= (number &rest numbers)
-  (truth (monotonic-p (lambda (x y) (binary<= y x)) number numbers)))
+(defun-comparison cl:>= >= (lambda (x y) (binary<= y x)))
 
 (defun MAX (number &rest numbers)
   (check-real number)
@@ -470,7 +479,8 @@ as A and B."
 
 (defun cl:* (&rest numbers)
   (let ((product (if numbers (pop numbers) 1)))
-    (check-number product)
+    (unless (numberp product)
+      (check-number product))
     (dolist (num numbers product)
       (setq product (binary* product num)))))
 
@@ -505,7 +515,8 @@ as A and B."
 
 (defun cl:+ (&rest numbers)
   (let ((sum (if numbers (pop numbers) 0)))
-    (check-number sum)
+    (unless (numberp sum)
+      (check-number sum))
     (dolist (num numbers sum)
       (setq sum (binary+ sum num)))))
 
@@ -598,11 +609,13 @@ as A and B."
 		 (FLOAT (complex-imag number))))))
 
 (defun EVENP (num)
-  (check-integer num)
+  (unless (integerp num)
+    (check-integer num))
   (truth (eq (logand num 1) 0)))
 
 (defun ODDP (num)
-  (check-integer num)
+  (unless (integerp num)
+    (check-integer num))
   (truth (eq (logand num 1) 1)))
 
 (defun EXPT (base power)

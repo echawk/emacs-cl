@@ -84,6 +84,7 @@
 
     "cl-loop"
     "cl-format"
+    "cl-optimize"
     "cl-compile"
     "cl-conditions"
 

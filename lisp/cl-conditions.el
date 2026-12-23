@@ -72,7 +72,9 @@
     `(DO ()
          (,form)
        (RESTART-BIND ((CONTINUE (LAMBDA () (GO ,continue))))
-	 (ERROR ,@(if datum `(,datum ,@args) '((QUOTE ERROR)))))
+	 (ERROR ,@(if datum
+			  `(,datum ,@args)
+			  `("The assertion ~S failed." (QUOTE ,form)))))
        ,continue
        (PRINC "\nFix the error already!"))))
 

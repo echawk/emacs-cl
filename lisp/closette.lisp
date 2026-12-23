@@ -248,7 +248,11 @@
       el:|*precedence-list-name*| 'class-precedence-list)
 
 (defmacro instance-p (x)
-  `(el:|clos-raw-instance-p| ,x))
+  (let ((object (gensym "OBJECT")))
+    `(let ((,object ,x))
+       (and (el:|vectorp| ,object)
+            (el:|>| (el:|length| ,object) 0)
+            (el:|eq| (el:|aref| ,object 0) 'std-instance)))))
 
 ;;; The slots of an object that's known to be an instance, unchecked.
 (defmacro instance-class (instance) `(el:|aref| ,instance 1))
@@ -538,7 +542,7 @@
 ;; emacs-cl: structure instances (including the built-in conditions) have
 ;; the class emacs-cl mirrors for each structure type; see cl-clos.el.
 (defun built-in-class-of (x)
-  (or (find-class (el:|built-in-class-name| x) nil)
+  (or (values (el:|gethash| (el:|built-in-class-name| x) el:|clos-classes|))
       (find-class (if (el:|structurep| x) 'structure-object 't))))
 
 ;;; subclassp and sub-specializer-p
@@ -2199,23 +2203,27 @@
 (defun dispatch (state args)
   (let ((count (el:|length| args))
         (maximum (dispatch-maximum state)))
-    (when (or (el:|<| count (dispatch-minimum state))
-              (and maximum (el:|>| count maximum)))
-      (error 'program-error))
-    (let ((node (dispatch-cache state))
-          (kinds (dispatch-kinds state))
-          (rest args))
-      (do ()
-          ((or (null kinds) (null node)))
-        (let ((kind (car kinds)))
-          (when kind
-            (setq node (el:|gethash| (class-of (car rest)) node))
-            (when (and node (not (eq kind t)))
-              (setq node (el:|gethash| (values (gethash (car rest) kind))
-                                       node)))))
-        (setq kinds (cdr kinds)
-              rest (cdr rest)))
-      (funcall (or node (dispatch-miss state args)) args))))
+    (when (and (not (el:|eq| count maximum))
+               (or (el:|<| count (dispatch-minimum state))
+                   (and maximum (el:|>| count maximum))))
+      (error 'program-error)))
+  (let ((node (dispatch-cache state))
+        (kinds (dispatch-kinds state))
+        (rest args))
+    (do ()
+        ((or (null kinds) (null node)))
+      (let ((kind (el:|car| kinds))
+            (arg (el:|car| rest)))
+        (when kind
+          (setq node (el:|gethash| (if (instance-p arg)
+                                       (instance-class arg)
+                                       (class-of arg))
+                                   node))
+          (unless (or (eq kind t) (null node))
+            (setq node (el:|gethash| (values (gethash arg kind)) node)))))
+      (setq kinds (el:|cdr| kinds)
+            rest (el:|cdr| rest)))
+    (funcall (or node (dispatch-miss state args)) args)))
 
 (defun forget-effective-methods ()
   "Forget what depends on the superclasses of a class."
@@ -2617,21 +2625,36 @@ says."
         (setq form (list* 'block (cadr form) body))))
     `(function
        (lambda (args next-emfun)
-         (when (listp next-emfun)
-           (setq next-emfun (next-method-function next-emfun)))
-         (flet ((call-next-method (&rest cnm-args)
-                  (cond ((not (functionp next-emfun))
-                         (call-no-next-method next-emfun (or cnm-args args)))
-                        (cnm-args
-                         (check-next-arguments ',name args cnm-args)
-                         (funcall next-emfun cnm-args))
-                        (t
-                         (funcall next-emfun args))))
-                (next-method-p ()
-                  (functionp next-emfun)))
-            (apply #'(lambda ,(kludge-arglist lambda-list)
-                       ,@(nreverse prefix) ,form)
-                   args))))))
+         (let ((next-emfun (if (listp next-emfun)
+                               (next-method-function next-emfun)
+                               next-emfun)))
+           (flet ((call-next-method (&rest cnm-args)
+                    (cond ((not (functionp next-emfun))
+                           (call-no-next-method next-emfun (or cnm-args args)))
+                          (cnm-args
+                           (check-next-arguments ',name args cnm-args)
+                           (funcall next-emfun cnm-args))
+                          (t
+                           (funcall next-emfun args))))
+                  (next-method-p ()
+                    (functionp next-emfun)))
+             ,(if (intersection lambda-list lambda-list-keywords)
+                  `(apply #'(lambda ,(kludge-arglist lambda-list)
+                              ,@(nreverse prefix) ,form)
+                          args)
+                  (bind-required-arguments lambda-list (nreverse prefix)
+                                           form))))))))
+
+(defun bind-required-arguments (parameters declarations form)
+  "Bind the PARAMETERS of a method that only has required ones.
+The generic function has checked how many arguments there are."
+  (labels ((bindings (parameters rest)
+             (when parameters
+               `((,(first parameters) (el:|car| ,rest))
+                 ,@(bindings (rest parameters) `(el:|cdr| ,rest))))))
+    `(let ,(bindings parameters 'args)
+       ,@(remove-if #'stringp declarations)
+       ,form)))
 
 (defun call-no-next-method (method args)
   (unless method

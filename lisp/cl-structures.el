@@ -397,6 +397,10 @@
 	  (eq (AREF object index) name))
      T)))
 
+(defun define-structure-accessor (accessor index name)
+  "Have the compiler make calls of ACCESSOR inline."
+  (puthash accessor `(,index (QUOTE ,name)) *structure-accessors*))
+
 (defun define-structure-setter (accessor index name type)
   (puthash accessor
 	   (apply-partially #'structure-setf-expansion index name type)
@@ -630,6 +634,11 @@ name in the representation."
 			 `(NTH ,index object))
 			(t
 			 `(AREF object ,index))))
+		   ,@(unless type
+		       `((EVAL-WHEN (,(kw COMPILE-TOPLEVEL)
+				     ,(kw LOAD-TOPLEVEL) ,(kw EXECUTE))
+			   (define-structure-accessor
+			    (QUOTE ,accessor) ,index (QUOTE ,name)))))
 		   ,@(unless (slot-read-only-p slot)
 		       `((EVAL-WHEN (,(kw COMPILE-TOPLEVEL)
 				     ,(kw LOAD-TOPLEVEL) ,(kw EXECUTE))

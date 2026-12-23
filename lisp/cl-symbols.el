@@ -124,6 +124,7 @@
     fn))
 
 (defun set-symbol-function (symbol fn)
+  (remhash symbol *structure-accessors*)
   (fset symbol
 	(cond
 	  ((INTERPRETED-FUNCTION-P fn)	(el-function fn))

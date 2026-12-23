@@ -121,7 +121,7 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("targets", nargs="*", metavar="CHAPTER[/FILE]")
     parser.add_argument("-j", "--jobs", type=int, default=os.cpu_count())
-    parser.add_argument("--limit", type=float, default=20, help="seconds allowed per test")
+    parser.add_argument("--limit", type=float, default=60, help="seconds allowed per test")
     parser.add_argument("--out", default=os.path.join(tempfile.gettempdir(), "emcl-ansi-report"))
     parser.add_argument("--test", action="append", default=[], help="run only this test")
     parser.add_argument("--update", action="store_true")

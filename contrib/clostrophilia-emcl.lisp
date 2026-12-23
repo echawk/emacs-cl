@@ -7,6 +7,18 @@
   (setf (gethash name closette::*long-method-combinations*)
         (cons bind-options expand)))
 
+;; PARSE-METHOD-GROUP-SPECIFIER passes the symbol QUALIFIERS to a predicate in
+;; a method group specifier, where it should pass the variable.
+(defun parse-method-group-specifiers (method-group-specifiers qualifiers-var)
+  (loop for specifier in method-group-specifiers
+        for (name test options)
+          = (parse-method-group-specifier specifier qualifiers-var)
+        collect (list name
+                      (if (equal (rest test) '(qualifiers))
+                          (list (first test) qualifiers-var)
+                          test)
+                      options)))
+
 (setf closette::*long-method-combination-expander* #'long-form-expander)
 (pushnew :clostrophilia-method-combination-expander *features*)
 

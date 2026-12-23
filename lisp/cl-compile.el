@@ -249,7 +249,7 @@ literals, a list of the literals in reverse, and their number.")
 
 
 (defun genreg ()
-  (prog1 (make-symbol (format "R%d" *genreg-counter*))
+  (prog1 (make-code-register (format "R%d" *genreg-counter*))
     (incf *genreg-counter*)))
 
 ;;; Lexical variables, local functions and temporaries of the compiled
@@ -342,8 +342,10 @@ returning from them takes no more than evaluating to the value.")
             host-name)))))))
 
 (defun compile2 (form &optional values env)
-  (with-fresh-context
-    (compile-form form (or env *global-environment*) :values (or values 1))))
+  (let ((*register-types* (make-hash-table :test 'eq)))
+    (with-fresh-context
+      (optimize-code (compile-form form (or env *global-environment*)
+				   :values (or values 1))))))
 
 (defconst +toplevel-forms+
   '(PROGN LOCALLY MACROLET SYMBOL-MACROLET EVAL-WHEN))
@@ -352,11 +354,11 @@ returning from them takes no more than evaluating to the value.")
   "Make CODE, which delivers one value, say so in NVALS and MVALS."
   (cond
     ((null code)
-     `(setq nvals 1 mvals nil))
+     +one-value+)
     ((or (atom code) (eq (car code) 'quote))
-     `(progn (setq nvals 1 mvals nil) ,code))
+     `(progn ,+one-value+ ,code))
     (t
-     `(prog1 ,code (setq nvals 1 mvals nil)))))
+     `(prog1 ,code ,+one-value+))))
 
 (defun deliver-single-value (code)
   (if (eq *form-values* t) (set-single-value code) code))
@@ -379,7 +381,8 @@ returning from them takes no more than evaluating to the value.")
   (unless env
     (setq env *global-environment*))
   (let ((*form-values* values)
-	(*tail-blocks* (when tail *tail-blocks*)))
+	(*tail-blocks* (when tail *tail-blocks*))
+	(*body-next* nil))
     (catch 'compile-error
       (compile-form-1 form env))))
 
@@ -415,7 +418,7 @@ error should happen at run time rather than in the host compiler."
 	 (let ((lambda (compile-lambda vars (cddr lexp) env))
 	       (args (compile-forms args env)))
 	   (if (arguments-match-p args (func-arity `(lambda ,(cadadr lambda))))
-	       `(funcall ,lambda ,@args)
+	       (call-code `(funcall ,lambda) args)
 	     `(progn ,@args (ERROR 'PROGRAM-ERROR)))))))
     ((not (symbolp (first form)))
      (ERROR 'PROGRAM-ERROR))
@@ -431,17 +434,23 @@ error should happen at run time rather than in the host compiler."
 (defun* compile-body (forms env &key (values *form-values* values-p))
   "Compile FORMS to a list of forms, the last of which delivers VALUES.
 Without VALUES, FORMS are the last thing to do in the form being compiled."
-  (if (null forms)
-      (when (eq values t)
-	(list (set-single-value nil)))
-    (let ((result nil))
+  (cond
+    (*body-next*
+     (let ((next (car *body-next*))
+	   (*body-next* nil))
+       (compile-segment forms next env)))
+    ((null forms)
+     (when (eq values t)
+       (list (set-single-value nil))))
+    (t
+     (let ((result nil))
       (while (cdr forms)
 	(let ((code (compile-form (pop forms) env :values 0)))
 	  (when code
 	    (push code result))))
       (push (compile-form (car forms) env :values values :tail (not values-p))
 	    result)
-      (nreverse result))))
+      (nreverse result)))))
 
 (defun host-symbol-p (symbol)
   "Whether the generated code can mention SYMBOL directly."
@@ -707,7 +716,22 @@ for VAR, or nil if the binding is dynamic."
 		  :declare (binding-declarations (list var) decls))))
     (cl:values new-env
 	       (when (lexical-variable-p var new-env)
-		 (set-lexical-value var new-env (new-register))))))
+		 (let ((register (new-register))
+		       (type (declared-variable-type var decls new-env)))
+		   (when type
+		     (puthash register type *register-types*))
+		   (set-lexical-value var new-env register))))))
+
+(defun declared-variable-type (var decls env)
+  "The type of VAR in terms of cl-optimize.el, if DECLS tell."
+  (cl-loop for (kind . arguments) in decls
+	   for (type . vars) = (if (eq kind 'TYPE)
+				   arguments
+				 (cons kind arguments))
+	   thereis (and (memq var vars)
+			(not (memq kind '(SPECIAL IGNORE IGNORABLE DYNAMIC-EXTENT
+					  OPTIMIZE FTYPE INLINE NOTINLINE)))
+			(declared-register-type type env))))
 
 (defun binding-step (var register code)
   (if register
@@ -758,6 +782,7 @@ for VAR, or nil if the binding is dynamic."
   (let ((*function-id* (list nil))
 	(*form-values* t)
 	(*tail-blocks* nil)
+	(*body-next* nil)
 	(allow-other-keys (memq '&ALLOW-OTHER-KEYS lambda-list))
 	(key-p (memq '&KEY lambda-list))
 	(arguments nil)			;host lambda list, reversed
@@ -905,18 +930,20 @@ for VAR, or nil if the binding is dynamic."
      (set-single-value `(,@operator ,@args)))
     ;; A function that says nothing about its values returns one.
     ((every #'simple-code-p args)
-     `(progn (setq nvals 1 mvals nil) (,@operator ,@args)))
+     `(progn ,+one-value+ (,@operator ,@args)))
     (t
      `(,@operator ,@(butlast args)
 		  ,(let ((last (car (last args))))
 		     (if (simple-code-p last)
-			 `(progn (setq nvals 1 mvals nil) ,last)
-		       `(prog1 ,last (setq nvals 1 mvals nil))))))))
+			 `(progn ,+one-value+ ,last)
+		       `(prog1 ,last ,+one-value+)))))))
 
 (defun compile-funcall (fn args env &optional form)
   "Compile a call to the function that FN evaluates to.  FORM is the
 whole form, if compiler macros should see it."
   (let* ((name (when (constant-function-name-p fn) (second fn)))
+	 (accessor (and name (= (length args) 1)
+			(gethash name *structure-accessors*)))
 	 (global-p (eq (car-safe fn) 'QUOTE))
 	 (localp (and name (not global-p)
 		      (nth-value 1 (function-information name env))))
@@ -925,9 +952,14 @@ whole form, if compiler macros should see it."
 	 (expansion (if macro
 			(FUNCALL *MACROEXPAND-HOOK* macro form env)
 		      form)))
-    (if (not (eq form expansion))
-	(compile-form expansion env :values *form-values* :tail t)
-      (let ((args (compile-forms args env))
+    (cond
+      ((not (eq form expansion))
+       (compile-form expansion env :values *form-values* :tail t))
+      ((and accessor form (not localp) (not (notinline-p name env)))
+       (compile-form `(structure-ref ,@args ,@accessor) env
+		     :values *form-values*))
+      (t
+       (let ((args (compile-forms args env))
 	    target)
 	(cond
 	  ((null name)
@@ -938,7 +970,7 @@ whole form, if compiler macros should see it."
 		 `(FUNCALL (cdr ,(compile-literal
 				  (evaluator-binding-cell register) env))
 			   ,@args)
-	       `(funcall ,register ,@args))))
+	       (call-code `(funcall ,register) args))))
 	  ((setf-name-p name)
 	   (call-code `(funcall ,(compile-literal
 				  (setf-function-name (second name)) env))
@@ -958,7 +990,7 @@ whole form, if compiler macros should see it."
 	  ((host-symbol-p name)
 	   (call-code `(,name) args (single-value-function-p name)))
 	  (t
-	   (call-code `(funcall ,(compile-literal name env)) args)))))))
+	   (call-code `(funcall ,(compile-literal name env)) args))))))))
 
 (defun callable-function (fn)
   "A function that the host can call like the function designator FN."
@@ -990,9 +1022,17 @@ whole form, if compiler macros should see it."
       ((and (eq (car-safe code) 'function) (eq (car-safe (second code)) 'lambda))
        code)
       ((symbolp code)
-       `(if (byte-code-function-p ,code) ,code (callable-function ,code)))
+       `(if (or (byte-code-function-p ,code) (subrp ,code))
+	    ,code
+	  (callable-function ,code)))
+      ((eq (car code) 'quote)
+       `(callable-function ,code))
       (t
-       `(callable-function ,code)))))
+       (let ((register (new-register)))
+	 `(let ((,register ,code))
+	    (if (or (byte-code-function-p ,register) (subrp ,register))
+		,register
+	      (callable-function ,register))))))))
 
 (define-values-compiler FUNCALL (fn &rest args) env
   (when (and (eq (car-safe fn) 'FUNCTION) (lambda-expr-p (second fn)))
@@ -1064,27 +1104,54 @@ whole form, if compiler macros should see it."
 
 ;;; Ratios and complex numbers are vectors.  For all other numbers the host
 ;;; operators do the right thing, so only the vectors need a generic function.
-(defmacro host-number-operation (host generic x y)
-  (let ((a (make-symbol "a"))
-	(b (make-symbol "b")))
-    `(let* ((,a ,x) (,b ,y))
-       (if (and (numberp ,a) (numberp ,b))
-	   (,host ,a ,b)
-	 (,generic ,a ,b)))))
+;;; cl-optimize.el removes the tests that it knows the outcome of.
+
+(defun call-with-simple-codes (function codes)
+  "Call FUNCTION with a list of CODES, or registers for those that aren't simple.
+Return its value, code that may mention them more than once, in a scope for the
+registers."
+  (let ((bindings nil)
+	(rest codes)
+	(simple nil))
+    (while rest
+      (let ((code (pop rest)))
+	(cond
+	  ((or (pure-code-p code)
+	       ;; The code that follows might change a variable.
+	       (and (symbolp code) (cl-every #'simple-code-p rest)))
+	   (push code simple))
+	  (t
+	   (let ((register (new-register)))
+	     (push (list register code) bindings)
+	     (push register simple))))))
+    (let ((code (funcall function (nreverse simple))))
+      (if bindings
+	  `(let* ,(nreverse bindings) ,code)
+	code))))
+
+(defmacro with-simple-codes (names codes &rest body)
+  "Bind NAMES to CODES, evaluated once.  BODY makes the code to use them."
+  `(call-with-simple-codes
+    (lambda (codes) (cl-destructuring-bind ,names codes ,@body))
+    ,codes))
+
+(defun test-codes (test codes)
+  "Code to check if all of CODES pass TEST."
+  (let ((tests (cl-loop for code in codes
+			unless (and (numberp code) (funcall test code))
+			collect (list test code))))
+    (if (cdr tests) `(and ,@tests) (or (car tests) t))))
 
 (defun compile-operation (host generic args env)
-  (let ((code (compile-forms args env)))
-    (cond
-      ((not (numberp (second code)))
-       `(host-number-operation ,host ,generic ,@code))
-      ((symbolp (first code))
-       `(if (numberp ,(first code)) (,host ,@code) (,generic ,@code)))
-      (t
-       (let ((a (new-register)))
-	 `(let ((,a ,(first code)))
-	    (if (numberp ,a)
-		(,host ,a ,(second code))
-	      (,generic ,a ,(second code)))))))))
+  (let ((codes (compile-forms args env)))
+    (with-simple-codes (a b) codes
+      `(if ,(test-codes 'numberp (list a b))
+	   ,(cond
+	      ((and (eq host '+) (eq b 1))  `(1+ ,a))
+	      ((and (eq host '+) (eq b -1)) `(1- ,a))
+	      ((and (eq host '-) (eq b 1))  `(1- ,a))
+	      (t			    `(,host ,a ,b)))
+	 (,generic ,a ,b)))))
 
 (defmacro define-arithmetic-compiler (operator host generic)
   `(define-values-compiler ,operator (&rest args) env
@@ -1092,6 +1159,12 @@ whole form, if compiler macros should see it."
        ((= (length args) 2)
 	(deliver-single-value
 	 (compile-operation ',host ',generic args env)))
+       ((> (length args) 2)
+	(compile-form (list (INTERN ,operator *cl-package*)
+			    (cons (INTERN ,operator *cl-package*)
+				  (butlast args))
+			    (car (last args)))
+		      env :values *form-values*))
        (t
 	(compile-funcall (list 'FUNCTION (INTERN ,operator *cl-package*))
 			 args env)))))
@@ -1107,12 +1180,10 @@ whole form, if compiler macros should see it."
   (compile-operation '+ 'binary+ `(,arg -1) env))
 
 (defmacro greater-than (x y)
-  (let ((a (make-symbol "a")))
-    `(let ((,a ,x)) (binary< ,y ,a))))
+  `(binary< ,y ,x))
 
 (defmacro greater-than-or-equal (x y)
-  (let ((a (make-symbol "a")))
-    `(let ((,a ,x)) (binary<= ,y ,a))))
+  `(binary<= ,y ,x))
 
 (defmacro not-equal (x y)
   `(not (binary= ,x ,y)))
@@ -1121,13 +1192,173 @@ whole form, if compiler macros should see it."
   `(define-values-compiler ,operator (&rest args) env
      (cond
        ((= (length args) 2)
-	(let ((code (compile-operation ',host ',generic args env)))
-	  (if (eq *form-values* :test)
-	      code
-	    (deliver-single-value `(if ,code 'T nil)))))
+	(deliver-truth (compile-operation ',host ',generic args env)))
        (t
 	(compile-funcall (list 'FUNCTION (INTERN ,operator *cl-package*))
 			 args env)))))
+
+(defmacro define-inline-compiler (operator arity lambda-list &rest body)
+  "Compile calls to OPERATOR that have ARITY arguments inline.  BODY makes the
+code for its value from simple codes for the arguments, bound to LAMBDA-LIST."
+  `(define-values-compiler ,operator (&rest args) env
+     (if (/= (length args) ,arity)
+	 (compile-funcall '(FUNCTION ,operator) args env)
+       (deliver-single-value
+	(with-simple-codes ,lambda-list (compile-forms args env) ,@body)))))
+
+(defmacro define-inline-predicate-compiler (operator arity lambda-list &rest body)
+  "Like define-inline-compiler, but BODY's code has a truth value of the host."
+  `(define-values-compiler ,operator (&rest args) env
+     (if (/= (length args) ,arity)
+	 (compile-funcall '(FUNCTION ,operator) args env)
+       (deliver-truth
+	(with-simple-codes ,lambda-list (compile-forms args env) ,@body)))))
+
+(define-inline-predicate-compiler ZEROP 1 (x)
+  `(if (numberp ,x) (= ,x 0) (ZEROP ,x)))
+(define-inline-predicate-compiler PLUSP 1 (x)
+  `(if (numberp ,x) (> ,x 0) (PLUSP ,x)))
+(define-inline-predicate-compiler MINUSP 1 (x)
+  `(if (numberp ,x) (< ,x 0) (MINUSP ,x)))
+(define-inline-predicate-compiler EVENP 1 (x)
+  `(if (integerp ,x) (eq (logand ,x 1) 0) (EVENP ,x)))
+(define-inline-predicate-compiler ODDP 1 (x)
+  `(if (integerp ,x) (eq (logand ,x 1) 1) (ODDP ,x)))
+
+(define-inline-compiler LOGAND 2 (x y)
+  `(if ,(test-codes 'integerp (list x y)) (logand ,x ,y) (LOGAND ,x ,y)))
+(define-inline-compiler LOGIOR 2 (x y)
+  `(if ,(test-codes 'integerp (list x y)) (logior ,x ,y) (LOGIOR ,x ,y)))
+(define-inline-compiler LOGXOR 2 (x y)
+  `(if ,(test-codes 'integerp (list x y)) (logxor ,x ,y) (LOGXOR ,x ,y)))
+(define-inline-compiler ASH 2 (x y)
+  `(if ,(test-codes 'integerp (list x y)) (ash ,x ,y) (ASH ,x ,y)))
+
+(define-inline-compiler MAX 2 (x y)
+  `(if ,(test-codes 'numberp (list x y)) (if (< ,x ,y) ,y ,x) (MAX ,x ,y)))
+(define-inline-compiler MIN 2 (x y)
+  `(if ,(test-codes 'numberp (list x y)) (if (< ,y ,x) ,y ,x) (MIN ,x ,y)))
+
+(defun division-test-code (x y)
+  "Code to check that X and Y are integers, and Y isn't zero."
+  `(and ,(test-codes 'integerp (list x y))
+	,@(unless (and (integerp y) (/= y 0)) `((not (eq ,y 0))))))
+
+(define-inline-compiler MOD 2 (x y)
+  `(if ,(division-test-code x y) (mod ,x ,y) (MOD ,x ,y)))
+(define-inline-compiler REM 2 (x y)
+  `(if ,(division-test-code x y) (% ,x ,y) (REM ,x ,y)))
+
+(defun compile-division (name host remainder args env)
+  "Compile a call to the function NAME.  For integers, the HOST function makes
+the quotient, and the function REMAINDER the remainder."
+  (if (/= (length args) 2)
+      (compile-funcall `(FUNCTION ,name) args env)
+    (with-simple-codes (x y) (compile-forms args env)
+      `(if ,(division-test-code x y)
+	   ,(if (eq *form-values* t)
+		`(prog1 (,host ,x ,y)
+		   (setq mvals (list (,remainder ,x ,y)) nvals 2))
+	      `(,host ,x ,y))
+	 (,name ,x ,y)))))
+
+(define-values-compiler FLOOR (&rest args) env
+  (compile-division 'FLOOR 'floor 'mod args env))
+(define-values-compiler TRUNCATE (&rest args) env
+  (compile-division 'TRUNCATE '/ '% args env))
+
+;;; Arrays, structures and characters
+
+(defun tag-test-code (x tag)
+  "Code to check that X is a vector for the type that the code TAG names."
+  `(and (vectorp ,x) (eq (aref ,x 0) ,tag)))
+
+(defun after-tag-code (index)
+  "Code for the place that the element at INDEX has in a host vector."
+  (if (integerp index) (1+ index) `(1+ ,index)))
+
+(defun natural-test-code (index)
+  (if (and (integerp index) (>= index 0)) t `(<= 0 ,index)))
+
+(define-inline-compiler AREF 2 (array index)
+  `(if (and ,(tag-test-code array ''SIMPLE-VECTOR) ,(natural-test-code index))
+       (aref ,array ,(after-tag-code index))
+     (AREF ,array ,index)))
+(define-inline-compiler ASET 3 (object array index)
+  `(if (and ,(tag-test-code array ''SIMPLE-VECTOR) ,(natural-test-code index))
+       (aset ,array ,(after-tag-code index) ,object)
+     (ASET ,object ,array ,index)))
+(define-inline-compiler SVREF 2 (vector index)
+  `(if ,(natural-test-code index)
+       (aref ,vector ,(after-tag-code index))
+     (SVREF ,vector ,index)))
+(define-inline-compiler SET-SVREF 3 (object vector index)
+  `(if ,(natural-test-code index)
+       (aset ,vector ,(after-tag-code index) ,object)
+     (SET-SVREF ,object ,vector ,index)))
+(define-inline-compiler LENGTH 1 (sequence)
+  `(if (listp ,sequence) (length ,sequence) (LENGTH ,sequence)))
+
+(define-inline-compiler structure-ref 3 (object index name)
+  `(if ,(tag-test-code object name)
+       (aref ,object ,index)
+     (structure-ref ,object ,index ,name)))
+(define-inline-compiler structure-set 4 (object index name value)
+  `(if ,(tag-test-code object name)
+       (aset ,object ,index ,value)
+     (structure-set ,object ,index ,name ,value)))
+
+(define-inline-compiler CHAR-CODE 1 (char)
+  `(if ,(tag-test-code char ''CHARACTER) (aref ,char 1) (CHAR-CODE ,char)))
+(define-inline-compiler CHAR 2 (string index)
+  `(if (stringp ,string)
+       (vector 'CHARACTER (aref ,string ,index))
+     (CHAR ,string ,index)))
+(define-inline-compiler SCHAR 2 (string index)
+  `(if (stringp ,string)
+       (vector 'CHARACTER (aref ,string ,index))
+     (SCHAR ,string ,index)))
+
+(defun constant-character-code (form)
+  "The code of the character that FORM is or quotes, or nil."
+  (when (eq (car-safe form) 'QUOTE)
+    (setq form (second form)))
+  (when (CHARACTERP form)
+    (CHAR-CODE form)))
+
+(defun compile-character-test (args otherwise env)
+  "Compile a comparison of two arguments, one of which is a constant character.
+The function OTHERWISE makes the code for an object that isn't a character."
+  (let ((code (cl-some #'constant-character-code args))
+	(other (if (constant-character-code (first args))
+		   (second args)
+		 (first args))))
+    (with-simple-codes (x) (list (compile-form other env))
+      `(if ,(tag-test-code x ''CHARACTER)
+	   (eq (aref ,x 1) ,code)
+	 ,(funcall otherwise x)))))
+
+(define-values-compiler CHAR= (&rest args) env
+  (cond
+    ((/= (length args) 2)
+     (compile-funcall '(FUNCTION CHAR=) args env))
+    ((cl-some #'constant-character-code args)
+     (deliver-truth
+      (compile-character-test args (lambda (x) `(CHAR= ,x ,x)) env)))
+    (t
+     (deliver-truth
+      (with-simple-codes (x y) (compile-forms args env)
+	`(if (and ,(tag-test-code x ''CHARACTER) ,(tag-test-code y ''CHARACTER))
+	     (eq (aref ,x 1) (aref ,y 1))
+	   (CHAR= ,x ,y)))))))
+
+(define-inline-predicate-compiler ENDP 1 (list)
+  `(and (not (consp ,list)) (ENDP ,list)))
+
+(define-values-compiler GETHASH (key table &rest default) env
+  (if (or (eq *form-values* t) (cdr default))
+      (compile-funcall '(FUNCTION GETHASH) `(,key ,table ,@default) env)
+    `(gethash ,@(compile-forms `(,key ,table ,@default) env))))
 
 (defmacro define-predicate-compiler (operator host arity)
   "Compile calls to OPERATOR inline, with T for the host's truth value."
@@ -1235,6 +1466,8 @@ Throw to type-test if it takes a call to TYPEP."
     (cond
       ((/= (length args) 2)
        (compile-funcall '(FUNCTION EQL) args env))
+      ((cl-some #'constant-character-code args)
+       (deliver-truth (compile-character-test args #'ignore env)))
       ((some #'eq-comparable-code-p codes)
        (deliver-truth `(eq ,@codes)))
       ((every #'simple-code-p codes)
@@ -1372,21 +1605,10 @@ taken from another function needs a new tag for each activation."
 (define-values-compiler UNWIND-PROTECT (protected &rest cleanups) env
   (let ((code (compile-form protected env :values *form-values*))
 	(cleanups (compile-body cleanups env :values 0)))
-    (cond
-      ((null cleanups)
-       code)
-      ((eq *form-values* t)
-       (let ((val (new-register))
-	     (ntmp (new-register))
-	     (mtmp (new-register)))
-	 `(let* (,ntmp ,mtmp
-		 (,val (unwind-protect (prog1 ,code
-					 (setq ,ntmp nvals ,mtmp mvals))
-			 ,@cleanups)))
-	    (setq nvals ,ntmp mvals ,mtmp)
-	    ,val)))
-      (t
-       `(unwind-protect ,code ,@cleanups)))))
+    (if (null cleanups)
+	code
+      ;; Whatever leaves the protected form may carry several values.
+      `(unwind-protect ,code (keep-values ,@cleanups)))))
 
 (define-compiler GO (tag) env
   (let ((info (tagbody-information tag env)))
@@ -1400,19 +1622,68 @@ taken from another function needs a new tag for each activation."
 ;;; Tag information is a list of an exit and the go tags.  Each tag starts
 ;;; a segment, whose code evaluates to the index of the next segment to
 ;;; execute, or nil at the end of the TAGBODY.
+;;;
+;;; A GO or a RETURN-FROM needs no THROW if nothing is left to do in the
+;;; TAGBODY's current statement.  So the code for a segment follows the
+;;; branches of conditionals and the bodies of forms like LET.
+
+(define-storage-layout statements
+  (info					;of the TAGBODY
+   blocks				;that end when it does
+   value				;register for the value of such a block
+   exited				;whether a RETURN-FROM set it
+   jumps))				;indices that the current segment jumps to
+
+(defvar *statements* nil
+  "What the statement being compiled is part of.")
+
+(defvar *body-next* nil
+  "When a statement like LET is compiled, a list of the code to follow its
+body.")
+
+(defvar *jumped* nil
+  "Whether there was a jump in the statement being compiled.")
+
+(defconst +statement-done+ -1
+  "What a statement evaluates to when the next one in the segment follows.")
 
 (defun go-tag-index (tag info)
   (cl-position tag (cdr info) :test #'equal))
 
-(defun tagbody-jump (form env)
-  "If FORM ends by going to a tag of the innermost TAGBODY, that tag's index."
-  (cl-case (car-safe form)
+(defun jump-exit (form env)
+  "If FORM needs no THROW to go to a tag or to return from a block, the exit."
+  (let ((exit (cl-case (car-safe form)
+		(GO
+		 (car (tagbody-information (second form) env)))
+		(RETURN-FROM
+		 (cdr (block-information (second form) env))))))
+    (and exit
+	 (or (eq exit (car (statements-info *statements*)))
+	     (memq exit (statements-blocks *statements*)))
+	 exit)))
+
+(defun jumps-p (form env)
+  "Whether FORM, a branch of a conditional, always ends with a jump."
+  (let ((form (expand-statement form env)))
+    (if (eq (car-safe form) 'PROGN)
+	(jumps-p (car (last form)) env)
+      (jump-exit form env))))
+
+(defun compile-jump (form exit env)
+  (setq *jumped* t)
+  (cl-case (first form)
     (GO
-     (let ((info (tagbody-information (second form) env)))
-       (when (and info (eq info (car (aref env 8))))
-	 (go-tag-index (second form) info))))
-    (PROGN
-     (tagbody-jump (car (last form)) env))))
+     (let ((index (go-tag-index (second form) (statements-info *statements*))))
+       (push index (statements-jumps *statements*))
+       (list index)))
+    (RETURN-FROM
+     (let ((code (compile-form (third form) env :values (exit-values exit))))
+       (cond
+	 ((eq (exit-values exit) 0)
+	  (list code nil))
+	 (t
+	  (setf (statements-exited *statements*) t)
+	  (list `(setq ,(statements-value *statements*) ,code) nil)))))))
 
 (defun expand-statement (form env)
   (if (or (atom form)
@@ -1423,51 +1694,89 @@ taken from another function needs a new tag for each activation."
     (cl:values (MACROEXPAND form env))))
 
 (defun compile-segment (forms next env)
-  "Compile the statements FORMS, after which segment NEXT follows."
-  (let ((code nil)
-	(done nil))
-    (while (and forms (not done))
+  "Compile the statements FORMS to a list of codes, the last of which evaluates
+to what a jump says, or to what the code NEXT does."
+  (let ((codes nil)
+	(rest nil))
+    (while (and forms (null rest))
       (let* ((form (expand-statement (pop forms) env))
-	     (operator (car-safe form)))
+	     (exit (jump-exit form env)))
 	(cond
-	  ((and (eq operator 'GO) (tagbody-jump form env))
-	   (push (tagbody-jump form env) code)
-	   (setq done t))
-	  ((eq operator 'PROGN)
+	  (exit
+	   (setq rest (compile-jump form exit env)))
+	  ((eq (car-safe form) 'PROGN)
 	   (setq forms (append (cdr form) forms)))
-	  ((and (eq operator 'IF) (<= 3 (length form) 4))
-	   (cl-destructuring-bind (test then &optional else) (cdr form)
-	     (let* ((then (expand-statement then env))
-		    (else (expand-statement else env))
-		    (then-jump (tagbody-jump then env))
-		    (else-jump (tagbody-jump else env)))
-	       (cond
-		 ((or then-jump else-jump)
-		  (cl-flet ((branch (form jump)
-			      (body-form
-			       (compile-segment
-				(if jump `(,form) `((PROGN ,form) ,@forms))
-				next env))))
-		    (push `(if ,(compile-form test env :values :test)
-			       ,(branch then then-jump)
-			     ,(branch else else-jump))
-			  code)
-		    (setq done t)))
-		 (t
-		  (push (compile-form form env :values 0) code))))))
+	  ((or (and (eq (car-safe form) 'IF) (<= 3 (length form) 4))
+	       (memq (car-safe form)
+		     '(LET LET* LOCALLY MACROLET SYMBOL-MACROLET FLET LABELS)))
+	   (setq rest (compile-statement form forms next env)))
 	  (t
-	   (push (compile-form form env :values 0) code)))))
-    (unless done
-      (push next code))
-    (nreverse code)))
+	   (push (compile-form form env :values 0) codes)))))
+    (nconc (nreverse codes) (or rest (list next)))))
 
-(define-compiler TAGBODY (&rest forms) env
+(defun compile-statement (form forms next env)
+  "Compile FORM, which may have jumps inside, and the statements FORMS after it."
+  (cond
+    ((eq (car form) 'IF)
+     (cl-destructuring-bind (test then &optional else) (cdr form)
+       (let ((code (compile-form test env :values :test))
+	     (then-jumps (jumps-p then env))
+	     (else-jumps (jumps-p else env)))
+	 (cl-flet ((branches (then else next)
+		     `(if ,code
+			  ,(body-form (compile-segment then next env))
+			,(body-form (compile-segment else next env)))))
+	   (cond
+	     ((or (null forms) then-jumps else-jumps)
+	      (list (branches (if then-jumps (list then) (cons then forms))
+			      (if else-jumps
+				  (list else)
+				(cons else forms))
+			      next)))
+	     (t
+	      (compile-nested-statement
+	       (lambda () (branches (list then) (list else) +statement-done+))
+	       forms next env)))))))
+    (t
+     (cl-flet ((statement (next)
+		 (let ((*body-next* (list next))
+		       (*form-values* 1)
+		       (*tail-blocks* nil))
+		   (apply (cdr (gethash (car form) *form-compilers*))
+			  env (cdr form)))))
+       (if (null forms)
+	   (list (statement next))
+	 (compile-nested-statement (lambda () (statement +statement-done+))
+				   forms next env))))))
+
+(defun compile-nested-statement (function forms next env)
+  "Compile the statements FORMS after the code that FUNCTION makes, which
+evaluates to +STATEMENT-DONE+ if it doesn't jump."
+  (let ((code nil)
+	(jumped nil))
+    (let ((*jumped* nil))
+      (setq code (funcall function)
+	    jumped *jumped*))
+    (let ((rest (compile-segment forms next env)))
+      (cond
+	(jumped
+	 (setq *jumped* t)
+	 (let ((result (new-register)))
+	   `((let* ((,result ,code))
+	       (if (eq ,result ,+statement-done+)
+		   ,(body-form rest)
+		 ,result)))))
+	(t
+	 (cons code rest))))))
+
+(define-values-compiler TAGBODY (&rest forms) env
   (let* ((exit (new-exit))
 	 (tags (remove-if-not #'go-tag-p forms))
 	 (segments nil)
-	 (current nil))
+	 (current nil)
+	 (end (when (eq *form-values* t) (set-single-value nil))))
     (if (null tags)
-	`(progn ,@(compile-body forms env :values 0) nil)
+	`(progn ,@(compile-body forms env :values 0) ,end)
       ;; The statements before the first tag get a tag that can't be used.
       (unless (go-tag-p (first forms))
 	(push (make-symbol "start") forms)
@@ -1484,36 +1793,50 @@ taken from another function needs a new tag for each activation."
 	   (ERROR 'PROGRAM-ERROR))))
       (push (nreverse current) segments)
       (setq segments (nreverse segments))
-      (let* ((env (augment-environment env :tagbody (cons exit tags)))
+      (let* ((info (cons exit tags))
+	     (*statements* (vector 'statements info *tail-blocks* (new-register)
+				   nil nil))
+	     (*tail-blocks* nil)
+	     (env (augment-environment env :tagbody info))
 	     (count (length segments))
-	     (index -1)
-	     (codes (mapcar (lambda (segment)
-			      (cl-incf index)
-			      (compile-segment (cdr segment)
-					       (when (< (1+ index) count) (1+ index))
-					       env))
-			    segments))
 	     (pc (new-register))
-	     (step (cond
-		     ((= count 1)
-		      (body-form (car codes)))
-		     (t
-		      (setq index -1)
-		      `(cond
-			 ,@(mapcar (lambda (code)
-				     `((eq ,pc ,(cl-incf index)) ,@code))
-				   codes))))))
-	(cl-flet ((wrap (step)
-		    (if (= count 1)
-			`(while ,step)
-		      `(let ((,pc 0))
-			 (while (setq ,pc ,step))))))
-	  (if (exit-used exit)
-	      (compile-exit-point
-	       exit (lambda (tag) (wrap `(catch ,tag ,step))))
-	    (wrap step)))))))
+	     (index -1)
+	     (clauses
+	      (mapcar
+	       (lambda (segment)
+		 (cl-incf index)
+		 (setf (statements-jumps *statements*) nil)
+		 (let ((codes (compile-segment (cdr segment)
+					       (if (< (1+ index) count)
+						   (1+ index)
+						 end)
+					       env)))
+		   `((eq ,pc ,index)
+		     ,@(if (and (> count 1)
+				(memq index (statements-jumps *statements*)))
+			   ;; Stay here while the segment goes to itself.
+			   `((while (eq (setq ,pc ,(body-form codes)) ,index))
+			     ,pc)
+			 codes))))
+	       segments))
+	     (step (if (= count 1)
+		       (body-form (cdr (first clauses)))
+		     `(cond ,@clauses)))
+	     (loop (cl-flet ((wrap (step)
+			       (if (= count 1)
+				   `(while ,step)
+				 `(let ((,pc 0))
+				    (while (setq ,pc ,step))))))
+		     (if (exit-used exit)
+			 (compile-exit-point
+			  exit (lambda (tag) (wrap `(catch ,tag ,step))))
+		       (wrap step))))
+	     (value (statements-value *statements*)))
+	(if (statements-exited *statements*)
+	    `(let ((,value nil)) ,loop ,value)
+	  loop)))))
 
-
+
 ;;; Variables
 
 (define-values-compiler LET (bindings &rest forms) env
@@ -1612,8 +1935,9 @@ taken from another function needs a new tag for each activation."
 
 (define-values-compiler MULTIPLE-VALUE-BIND (vars form &body forms) env
   (MULTIPLE-VALUE-BIND (body decls) (parse-body forms)
-    (let ((code (compile-form form env
-			      :values (case (length vars) (0 0) (1 1) (t t))))
+    (let ((code (if (cdr vars)
+		    (compile-for-values form env)
+		  (compile-form form env :values (length vars))))
 	  (new-env env)
 	  (inits nil)
 	  (steps nil))
@@ -1630,9 +1954,13 @@ taken from another function needs a new tag for each activation."
 	    `(progn ,code ,@body)
 	    `(let* ,(nreverse inits) ,@body))))))
 
+(defun compile-for-values (form env)
+  "Code for FORM, before code that uses NVALS or MVALS."
+  `(progn ,+expect-one-value+ ,(compile-form form env :values t)))
+
 (defun compile-values-list (form env)
   (let ((val (new-register)))
-    `(let ((,val ,(compile-form form env :values t)))
+    `(let ((,val ,(compile-for-values form env)))
        (if (eq nvals 0)
 	   nil
 	 (cons ,val mvals)))))
@@ -1790,10 +2118,10 @@ The evaluator will find the problem if it gets there."
 	 (*compile-warnings* nil)
 	 (*compile-failure* nil)
 	 (fail (lambda (_condition) (throw 'compile-for-evaluator nil)))
-	 (*condition-handler-alist* `((ERROR ,fail) (WARNING ,fail)))
-	 (nvals 1)
-	 (mvals nil))
-    (catch 'compile-for-evaluator
-      (condition-case nil
-	  (compile1 lambda-exp (evaluator-environment env))
-	(error nil)))))
+	 (*condition-handler-alist* `((ERROR ,fail) (WARNING ,fail))))
+    (prog1 (catch 'compile-for-evaluator
+	     (condition-case nil
+		 (compile1 lambda-exp (evaluator-environment env))
+	       (error nil)))
+      ;; The compiled function may rely on it.
+      (setq nvals 1 mvals nil))))

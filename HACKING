@@ -24,7 +24,7 @@ the failures with contrib/ansi-failures.txt:
   bin/emcl-ansi-report                       # everything, about 3 minutes
   bin/emcl-ansi-report cons numbers/oneplus  # chapters, or files in one
   bin/emcl-ansi-report --test CAR.1 cons     # single tests
-  bin/emcl-ansi-report --limit 60 --update   # record the failures
+  bin/emcl-ansi-report --update              # record the failures
 
 It exits with 1 when a test fails that isn't in that file. Logs with the
 expected and actual values are in the directory given by --out. The recorded
@@ -41,6 +41,13 @@ These tests still fail, and are left that way:
   test in it, which no implementation can pass.
 * OPEN.OUTPUT.30 and OPEN.IO.30 expect OPEN to make a new version of a file
   that exists. Files have no versions here, so it signals an error, like SBCL.
+
+bin/emcl-random-tests looks for bugs of the compiler. It uses the generators
+of the ANSI suite to compare random programs, compiled and evaluated, and to
+call functions with declared arguments of random types:
+
+  bin/emcl-random-tests                      # about 2 minutes
+  bin/emcl-random-tests 600 1000             # seconds, and repetitions
 
 bin/emcl-bench measures how long things take, in milliseconds, and
 bin/emcl-bench --operators does so for single operators:
@@ -147,6 +154,41 @@ own. Multiple values are passed in NVALS and MVALS: the forms of a function
 that don't deliver its values are compiled for one value or for effect, and
 needn't maintain these variables. A runtime function written in Emacs Lisp
 that says nothing about its values is taken to return one.
+
+Whoever uses the number of values of a call sets NVALS to 1 first. So a
+function that returns one value has to set it only if it called something
+that may have changed it, and Emacs Lisp code that calls Common Lisp
+functions for several things must do so before the last one, or say that it
+returns one value.
+
+compile2 passes the generated code through lisp/cl-optimize.el. Variables,
+temporaries and local functions are registers, which are bound in one place,
+so the optimizer can see all the values that a register may have. It leaves
+out type tests whose result that tells, puts local functions that are called
+once where they are called, does without registers that only name a constant
+or another register, and leaves out settings of NVALS that aren't needed.
+The compiler can thus generate a type test wherever it makes the usual case
+fast, and an unoptimized form is easier to read with optimize-code replaced
+by IDENTITY. *quiet-functions* lists functions that don't touch NVALS.
+
+These things decide how fast the code is, for the native compiler too:
+
+* A call of a function costs more than what AREF or LOGAND do, so
+  define-inline-compiler makes the usual case of these and others inline. Accessors of structures are inline as well, unless
+  they are declared NOTINLINE. See *structure-accessors*.
+* The native compiler only has code of its own for 1+, 1-, EQ, CAR, CDR and
+  some type tests. It calls Emacs for other arithmetic and for AREF.
+* It doesn't compile closures: only functions that don't refer to variables
+  outside of them become native code. So a TAGBODY is a loop over a number
+  that says which statement is next, and an inner loop for a statement that
+  jumps to itself, rather than a set of local functions.
+* A CATCH is needed only to leave a closure. Other exits set a variable or
+  end the loop.
+
+Native code can call itself without going through its symbol, if Emacs
+compiles it with a speed of 3. That was tried, and isn't used: it makes FIB
+only 30% faster, infinite recursion then crashes Emacs, and C-g doesn't stop
+its loops.
 
 The evaluator (lisp/cl-eval.el) counts how often it calls a function or
 repeats a loop, and has the compiler take over after 50 times. Variables of

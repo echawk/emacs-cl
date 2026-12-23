@@ -3255,6 +3255,99 @@ DONE" #t nil :closed))
   ("The variable X is unbound." "The function (SETF X) is undefined."
    "The value 1 is not of type LIST." "A!"))
 
+;;; The compiler's optimizer
+
+(defun two-values (x) (values nil x))
+
+(deftest "a function sees how many values a form has, whatever its caller did"
+  (progn
+    (two-values 1)
+    (mapcar #'(lambda (x) (two-values x) (multiple-value-list (car x)))
+            '((1) (2))))
+  ((1) (2)))
+
+(deftest "a throw through a cleanup form keeps its values"
+  (list (multiple-value-list
+         (catch 'tag (unwind-protect (throw 'tag 1) (two-values 2))))
+        (multiple-value-list
+         (catch 'tag (unwind-protect (throw 'tag (values 1 2 3))
+                       (two-values 2)))))
+  ((1) (1 2 3)))
+
+(deftest "a local function called once keeps its bindings apart"
+  (let ((functions ()))
+    (dotimes (i 3)
+      (flet ((note (x &rest more)
+               (push #'(lambda () (list (incf x) i more)) functions)))
+        (note (* i 10) i)))
+    (mapcar #'(lambda (f) (funcall f) (funcall f)) (reverse functions)))
+  ((2 3 (0)) (12 3 (1)) (22 3 (2))))
+
+(deftest "a variable that names another keeps its value when that changes"
+  (let* ((x 1) (y x) (z y))
+    (setq x 2)
+    (list x y z (let ((x y)) (incf x) (list x y))))
+  (2 1 1 (2 1)))
+
+(deftest "a loop with exits and jumps out of nested tags"
+  (let ((trace ()) (i 0))
+    (list (block nil
+            (tagbody
+             next
+               (incf i)
+               (tagbody
+                  (when (oddp i) (go next))
+                  (when (> i 6) (return (values i :done)))
+                  (push i trace)
+                  (when (= i 4) (go skip)))
+               (push :inner trace)
+             skip
+               (go next)))
+          trace))
+  (8 (:inner 6 4 :inner 2)))
+
+(deftest "arithmetic in compiled loops leaves the types of the host"
+  (let ((sum 0) (product 1) (half 1/2))
+    (dotimes (i 5)
+      (setq sum (+ sum (if (evenp i) i half))
+            product (* product (if (= i 3) 1.5d0 2))))
+    (list sum product (max 1 half) (- half 1/2) (ash -5 -1) (mod -5 3)
+          (truncate 7.5d0 (+ sum -5)) (rem 7.5d0 2)))
+  (7 24.0d0 1 0 -3 1 3 1.5d0))
+
+(defstruct redefined-accessor a)
+(defstruct accessed-structure a)
+(deftest "a structure accessor can be redefined"
+  (let ((object (make-redefined-accessor :a 1)))
+    (setf (fdefinition 'redefined-accessor-a) #'(lambda (x) (list x)))
+    (length (funcall (compile nil '(lambda (x) (redefined-accessor-a x)))
+                     object)))
+  1)
+
+(deftest "structure accessors and AREF check their arguments"
+  (let ((vector (vector 1 2)) (object (make-accessed-structure :a 1)))
+    (flet ((type (function)
+             (handler-case (funcall function)
+               (type-error () :type) (error () :error))))
+      (list (type #'(lambda () (accessed-structure-a vector)))
+            (type #'(lambda () (setf (accessed-structure-a 3) 1)))
+            (type #'(lambda () (aref object 0)))
+            (type #'(lambda () (char-code 1))))))
+  (:type :type :type :type))
+
+(define-method-combination by-predicate ()
+    ((methods small-qualifier-p))
+  `(list ,@(mapcar #'(lambda (method) `(call-method ,method)) methods)))
+(defun small-qualifier-p (qualifiers)
+  (typep qualifiers '(cons (integer 0 9) null)))
+(defgeneric by-predicate (x) (:method-combination by-predicate))
+(defmethod by-predicate 1 ((x integer)) :integer)
+(defmethod by-predicate 2 (x) :any)
+
+(deftest "a predicate chooses the methods of a method group"
+  (by-predicate 1)
+  (:integer :any))
+
 (format t "~&~@
   All tests completed.~@
   ~@

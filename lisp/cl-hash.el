@@ -7,10 +7,11 @@
 
 (defun eql-hash (object)
   (cond
+    ((integerp object) (sxhash object))
+    ((or (symbolp object) (consp object)) (sxhash-eq object))
     ((CHARACTERP object) (sxhash (CHAR-CODE object)))
     ((NUMBERP object) (sxhash object))
-    ((fboundp 'sxhash-eq) (sxhash-eq object))
-    (t 0)))
+    (t (sxhash-eq object))))
 
 (defun bounded-equal-hash (object depth)
   ;; Bound the walk for deep or circular lists. Objects compared by identity

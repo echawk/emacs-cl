@@ -12,6 +12,13 @@
   ;; CONCAT would return a unibyte string for raw bytes.
   (apply #'string codes))
 
+(defun ascii-string-p (string)
+  "Whether the host's STRING only has ASCII characters."
+  (let ((string (if (multibyte-string-p string)
+		    string
+		    (string-to-multibyte string))))
+    (eq (string-bytes string) (length string))))
+
 ;;; Type BASE-STRING
 
 ;;; Type SIMPLE-STRING
@@ -142,10 +149,14 @@
 		 string START END)))
 
 (cl:defun STRING-UPCASE (string &KEY (START 0) END)
-  (nstring-map #'upcase-code (COPY-SEQ (STRING string)) START END))
+  (if (and (stringp string) (eq START 0) (null END) (ascii-string-p string))
+      (upcase string)
+      (nstring-map #'upcase-code (COPY-SEQ (STRING string)) START END)))
 
 (cl:defun STRING-DOWNCASE (string &KEY (START 0) END)
-  (nstring-map #'downcase-code (COPY-SEQ (STRING string)) START END))
+  (if (and (stringp string) (eq START 0) (null END) (ascii-string-p string))
+      (downcase string)
+      (nstring-map #'downcase-code (COPY-SEQ (STRING string)) START END)))
 
 (cl:defun STRING-CAPITALIZE (string &KEY (START 0) END)
   (NSTRING-CAPITALIZE (COPY-SEQ (STRING string)) (kw START) START (kw END) END))
