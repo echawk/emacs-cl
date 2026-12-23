@@ -47,9 +47,12 @@ Options are processed left to right:
 (defun emcl--load-system ()
   (let ((inhibit-message t)
 	(standard-output #'ignore))
-    (load (expand-file-name "load-cl.el"
-			    (file-name-directory load-file-name))
-	  nil t)))
+    ;; bin/emcl may have started Emacs from an image; see emcl-image.el.
+    (if (fboundp 'emcl-image-restore)
+	(emcl-image-restore)
+      (load (expand-file-name "load-cl.el"
+			      (file-name-directory load-file-name))
+	    nil t))))
 
 ;;; Streams.
 

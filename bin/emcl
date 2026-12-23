@@ -12,4 +12,28 @@ while [ -L "$self" ]; do
 done
 root=$(cd "$(dirname "$self")/.." && pwd)
 
-exec "${EMACS:-emacs}" -Q --batch -l "$root/lisp/emcl.el" -- "$@"
+emacs=${EMACS:-emacs}
+
+# Start from the image that `make' saved, unless one of its files is newer.
+# See lisp/emcl-image.el.
+image=
+inputs=$root/lisp/.eln/emcl-image-inputs
+if [ "${EMACS_CL_COMPILER:-auto}" = auto ] && [ -f "$inputs" ]; then
+    image=$root/lisp/.eln/emcl-$("$emacs" --fingerprint 2>/dev/null).pdmp
+    if [ -f "$image" ]; then
+        {
+            read -r saved
+            [ "$saved" = "$root/" ] || image=
+            while [ -n "$image" ] && read -r file; do
+                if [ "$root/$file" -nt "$image" ]; then
+                    image=
+                fi
+            done
+        } < "$inputs"
+    else
+        image=
+    fi
+fi
+
+exec "$emacs" ${image:+"--dump-file=$image"} -Q --batch \
+    -l "$root/lisp/emcl.el" -- "$@"

@@ -15,6 +15,7 @@ libraries:
 	EMACS_CL_COMPILER=$(COMPILER) $(EMACS) -Q -batch \
 	  --eval '(setq emacs-cl-native-compiler nil emacs-cl-building-libraries t byte-compile-warnings nil)' \
 	  -l load-cl.el -f emacs-cl-build-libraries -f emacs-cl-build-asdf
+	env -u EMACS_CL_COMPILER $(EMACS) -Q -batch -l emcl-image.el
 
 .PHONY: all libraries check clean
 
