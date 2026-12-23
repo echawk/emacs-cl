@@ -35,6 +35,81 @@ working on the implementation itself, including the test suites.
 
 Some algorithms and messages are from SBCL and Gareth McCaughan.
 
+## Common Lisp libraries in your Emacs config
+
+You can write Emacs commands in Common Lisp, with libraries loaded by
+[ASDF](https://asdf.common-lisp.dev/). This example uses
+[CL-PPCRE](https://edicl.github.io/cl-ppcre/), which has Perl's regular
+expressions.
+
+Build emacs-cl as [INSTALL](INSTALL) says, here in `~/emacs-cl`. ASDF looks
+for libraries in `~/common-lisp/`, so put them there:
+
+```sh
+git clone https://github.com/edicl/cl-ppcre ~/common-lisp/cl-ppcre
+```
+
+Write the command in `~/.emacs.d/commands.lisp`. A function becomes an Emacs
+Lisp function when its name is in the `EL` package. The `EMACS-CL:INTERACTIVE`
+declaration makes it a command, and takes what `interactive` takes in Emacs
+Lisp:
+
+```lisp
+(require :asdf)
+(asdf:load-system "cl-ppcre")
+
+(defun el:|replace-perl-regexp| (regexp replacement start end)
+  "Replace the matches of the Perl REGEXP in the region."
+  (declare (emacs-cl:interactive "sReplace Perl regexp: 
+sWith: 
+r"))
+  (let ((text (el:buffer-substring-no-properties start end)))
+    (el:delete-region start end)
+    (el:goto-char start)
+    (el:insert (cl-ppcre:regex-replace-all regexp text replacement))))
+```
+
+Load both from `~/.emacs.d/commands.el`:
+
+```elisp
+(load "~/emacs-cl/lisp/load-cl.el" nil t)
+(LOAD (locate-user-emacs-file "commands.lisp"))
+```
+
+Loading them takes a second or two, so have your init file wait until you use
+the command:
+
+```elisp
+(autoload 'replace-perl-regexp (locate-user-emacs-file "commands.el")
+  "Replace the matches of the Perl REGEXP in the region." t)
+```
+
+Now `M-x replace-perl-regexp` changes `width-10` to `10:width` if you give it
+`(\w+)-(\d+)` and `\2:\1`. The first use compiles the library, and ASDF keeps
+the result in `~/.cache/common-lisp/`. If you use native compilation, put
+`(setq emacs-cl-native-compiler t)` between the two loads to have libraries
+compiled to native code. That takes much longer, but only once.
+
+Things to know:
+
+* `EL:` names are looked up in lowercase if Emacs has the symbol. Write a new
+  name between vertical bars, as above. [HOWTO](HOWTO) has more on calls between
+  the two languages.
+* Emacs strings are Common Lisp strings, but not every Common Lisp string is
+  one of Emacs's. Convert it with `(el:|el-string| string)`, and a vector with
+  `el-vector`.
+* A Common Lisp error that nothing handles is an error in Emacs too.
+* If your libraries are elsewhere, add each directory with
+  `(push #p"~/src/cl-ppcre/" asdf:*central-registry*)`, or
+  [configure ASDF](https://asdf.common-lisp.dev/asdf.html#Controlling-where-ASDF-searches-for-systems).
+* Libraries in portable Common Lisp should work. Alexandria, Anaphora,
+  cl-base64, CL-PPCRE, CL-WHO, Esrap, Iterate, parse-number, PURI,
+  split-sequence and XMLS load, for example. Libraries that need C code,
+  threads or support for each implementation, like CFFI and trivial-features,
+  don't. For those that use trivial-gray-streams, run
+  `make trivial-gray-streams` and add `~/emacs-cl/build/trivial-gray-streams/`
+  as above.
+
 ## Internals
 
 Mapping from Emacs Lisp object types to Common Lisp object types:

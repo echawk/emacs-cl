@@ -180,8 +180,10 @@
 	 (*DEBUGGER-HOOK* nil))
     (when hook
       (FUNCALL hook condition hook))
-    (when noninteractive
-      (error "Unhandled Common Lisp condition: %s" (TYPE-OF condition)))
+    ;; Only a listener has a place for the debugger's output and commands.
+    (when (or noninteractive (not emacs-cl-in-listener))
+      (error "Unhandled Common Lisp condition: %s: %s" (TYPE-OF condition)
+	     (or (ignore-errors (el-string (PRINC-TO-STRING condition))) "")))
     (FORMAT T "~&~%Debugger invoked on condition ~A" condition)
     (when (eq (TYPE-OF condition) 'SIMPLE-ERROR)
       (FORMAT T ":~%  ")

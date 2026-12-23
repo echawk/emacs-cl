@@ -60,7 +60,11 @@
   (define-key emacs-cl-mode-map "\M-p" 'emacs-cl-history-previous)
   (define-key emacs-cl-mode-map "\M-n" 'emacs-cl-history-next))
 
-(defun* emacs-cl-eval-interactively (form)
+(defvar emacs-cl-in-listener nil
+  "Whether a listener is evaluating a form.")
+
+(defun* emacs-cl-eval-interactively (form
+				     &aux (emacs-cl-in-listener t))
   (save-current-buffer
     (set (INTERN "-" "CL") form)
     (let ((*-sym (INTERN "*" "CL"))
