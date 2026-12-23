@@ -9,7 +9,8 @@
 ;;;
 ;;; The second has the CLOS that those metaobjects make up. DEFCLASS, DEFGENERIC
 ;;; and DEFMETHOD make instances of the classes of the first environment, and
-;;; Clostrophilia's code finalizes the classes and dispatches the calls.
+;;; Clostrophilia's code finalizes the classes and dispatches the calls. See
+;;; clostrophilia-clos-emcl.lisp.
 
 (defpackage #:clostrophilia-environment
   (:use #:common-lisp)
@@ -35,6 +36,12 @@
      name name))
   (call-next-method))
 
+;;; The environments share the packages of Common Lisp.
+(defmethod clostrum:find-package ((client client) environment name)
+  (or (call-next-method) (find-package name)))
+(defmethod clostrum:package-name ((client client) environment package)
+  (or (call-next-method) (package-name package)))
+
 ;;; Extrinsicl has the expansions of places, but leaves it to the client to tell
 ;;; SETF and its like of them.
 (defmethod common-macro-definitions:get-setf-expansion
@@ -58,8 +65,9 @@
   ((run-time :initform (make-instance 'clostrum-basic:run-time-environment)
              :reader run-time)
    (compilation :accessor compilation)
-   ;; The generic functions that belong to the environment.
-   (generic-functions :initform () :accessor generic-functions)))
+   ;; The generic functions that belong to the environment are the keys.
+   (generic-functions :initform (make-hash-table :test #'eq)
+                      :reader generic-functions)))
 
 (defclass clostrophilia (environment) ()
   (:documentation "The environment that Clostrophilia's source is loaded in."))
@@ -69,7 +77,13 @@
    ;; Clostrophilia's classes for those of Common Lisp, by the latter.
    (built-in-classes :initform (make-hash-table :test #'eq)
                      :reader built-in-classes)
-   (eql-specializers :initform (make-hash-table) :reader eql-specializers))
+   (eql-specializers :initform (make-hash-table) :reader eql-specializers)
+   ;; Classes that only are a superclass so far, by their names.
+   (forward-referenced-classes :initform (make-hash-table :test #'eq)
+                               :reader forward-referenced-classes)
+   ;; The methods that accept any initialization argument, but don't make them
+   ;; all valid.
+   (system-methods :initform () :accessor system-methods))
   (:documentation "An environment whose CLOS is Clostrophilia's."))
 
 (defun environment-function (name environment)
@@ -115,33 +129,56 @@
                          specializers function)
   (:documentation "Make a method and add it to GENERIC-FUNCTION."))
 (defgeneric find-specializer (environment specializer))
-(defgeneric call-next (environment arguments next-methods))
+(defgeneric call-next (environment arguments new-arguments next-methods)
+  (:documentation "Call the first of NEXT-METHODS with NEW-ARGUMENTS, if any, or
+else with ARGUMENTS, those of the method that calls."))
 (defgeneric make-class (environment name superclass-names metaclass-name slots
                         default-initargs))
 
+(defgeneric check-generic-function-form (environment name lambda-list options)
+  (:documentation "Signal an error if a DEFGENERIC form isn't valid.")
+  (:method (environment name lambda-list options)
+    (declare (ignore environment name lambda-list options))))
+(defgeneric redefine-generic-function (environment generic-function lambda-list
+                                       options)
+  (:documentation "Do what a DEFGENERIC form does to an existing function.")
+  (:method (environment generic-function lambda-list options)
+    (declare (ignore environment generic-function lambda-list options))))
+(defgeneric note-initial-method (environment method)
+  (:documentation "Note that METHOD belongs to a DEFGENERIC form.")
+  (:method (environment method)
+    (declare (ignore environment))
+    method))
+
+(defun environment-generic-function (name environment)
+  "The generic function of ENVIRONMENT that NAME has, if any."
+  (when (clostrum:fboundp *client* (run-time environment) name)
+    (let ((function (environment-function name environment)))
+      (when (gethash function (generic-functions environment))
+        function))))
+
 (defun ensure-function (environment name lambda-list &optional options)
-  "The generic function that NAME has in ENVIRONMENT. One that Extrinsicl took
-from Common Lisp gives way to a DEFGENERIC form, but not to a DEFMETHOD form,
-for which LAMBDA-LIST is NIL."
-  (let ((old (and (clostrum:fboundp *client* (run-time environment) name)
-                  (environment-function name environment))))
-    (cond ((and old (or (null lambda-list)
-                        (member old (generic-functions environment))))
+  (or (environment-generic-function name environment)
+      (let ((new (make-generic-function environment name lambda-list options)))
+        (setf (gethash new (generic-functions environment)) t)
+        (setf (environment-function name environment) new))))
+
+(defun define-generic-function (environment name lambda-list options)
+  (check-generic-function-form environment name lambda-list options)
+  (let ((old (environment-generic-function name environment)))
+    (cond (old
+           (redefine-generic-function environment old lambda-list options)
            old)
           (t
-           (let ((new (make-generic-function environment name lambda-list
-                                             options)))
-             (push new (generic-functions environment))
-             (setf (environment-function name environment) new))))))
+           (ensure-function environment name lambda-list options)))))
 
 (defun expand-defgeneric (environment name lambda-list options)
-  `(progn
-     (funcall ',#'ensure-function ',environment ',name ',lambda-list
-              ',(remove :method options :key #'first))
+  `(prog1 (funcall ',#'define-generic-function ',environment ',name ',lambda-list
+                   ',(remove :method options :key #'first))
      ,@(loop for (key . arguments) in options
              when (eq key :method)
-               collect `(defmethod ,name ,@arguments))
-     (function ,name)))
+               collect `(funcall ',#'note-initial-method ',environment
+                                 (defmethod ,name ,@arguments)))))
 
 (defun generic-lambda-list (lambda-list)
   "A lambda list for the generic function of a method with LAMBDA-LIST."
@@ -150,24 +187,26 @@ for which LAMBDA-LIST is NIL."
     (append (subseq lambda-list 0 (or key aux))
             (if key '(&key) ()))))
 
+(defgeneric function-for-method (environment name lambda-list)
+  (:documentation "The generic function that a DEFMETHOD form adds to.")
+  (:method (environment name lambda-list)
+    (if (clostrum:fboundp *client* (run-time environment) name)
+        (environment-function name environment)
+        (ensure-function environment name (generic-lambda-list lambda-list)))))
+
 (defun ensure-method (environment name lambda-list qualifiers specializers
                       function)
-  (unless (clostrum:fboundp *client* (run-time environment) name)
-    (ensure-function environment name (generic-lambda-list lambda-list)))
-  (make-method environment (ensure-function environment name nil)
+  "Add a method. EQL specializers have their objects."
+  (make-method environment (function-for-method environment name lambda-list)
                lambda-list qualifiers
                (mapcar (lambda (specializer)
-                         (find-specializer
-                          environment
-                          (if (typep specializer '(cons (eql eql)))
-                              (list 'eql (evaluate (second specializer)
-                                                   environment))
-                              specializer)))
+                         (find-specializer environment specializer))
                        specializers)
                function))
 
 (defun method-parameters (specialized-lambda-list)
-  "The lambda list, and the names of the specializers."
+  "The lambda list, that of the method's function, and the names of the
+specializers."
   (let ((specializers ())
         (rest specialized-lambda-list)
         (required ()))
@@ -175,7 +214,9 @@ for which LAMBDA-LIST is NIL."
           do (let ((parameter (pop rest)))
                (push (if (consp parameter) (first parameter) parameter) required)
                (push (if (consp parameter) (second parameter) 't) specializers)))
-    (values (append (reverse required)
+    (setf required (nreverse required))
+    (values (append required rest)
+            (append required
                     ;; Another applicable method may take a keyword argument.
                     (if (and (member '&key rest)
                              (not (member '&allow-other-keys rest)))
@@ -189,22 +230,53 @@ for which LAMBDA-LIST is NIL."
   (let ((qualifiers (loop until (listp (first rest)) collect (pop rest)))
         (arguments (gensym "ARGUMENTS"))
         (next-methods (gensym "NEXT-METHODS")))
-    (multiple-value-bind (lambda-list specializers)
+    (multiple-value-bind (lambda-list function-lambda-list specializers)
         (method-parameters (pop rest))
       `(funcall ',#'ensure-method ',environment ',name ',lambda-list
-                ',qualifiers ',specializers
+                ',qualifiers
+                (list ,@(loop for specializer in specializers
+                              collect (if (consp specializer)
+                                          `(list 'eql ,(second specializer))
+                                          `',specializer)))
                 (lambda (,arguments ,next-methods)
                   (flet ((next-method-p ()
                            (not (null ,next-methods)))
                          (call-next-method (&rest arguments)
-                           (funcall ',#'call-next ',environment
-                                    (or arguments ,arguments)
-                                    ,next-methods)))
+                           (funcall ',#'call-next ',environment ,arguments
+                                    arguments ,next-methods)))
                     (declare (ignorable #'next-method-p #'call-next-method))
                     (block ,(if (consp name) (second name) name)
-                      (apply (lambda ,lambda-list ,@rest) ,arguments))))))))
+                      (apply (lambda ,function-lambda-list ,@rest)
+                             ,arguments))))))))
+
+(defun check-class-form (slots options)
+  "Signal an error if slots or options of a DEFCLASS form aren't valid."
+  (labels ((check (condition)
+             (unless condition
+               (error 'program-error)))
+           (check-distinct (names)
+             (loop for (name . rest) on names
+                   do (check (not (member name rest)))))
+           (keys (plist)
+             (check (evenp (length plist)))
+             (loop for (key) on plist by #'cddr collect key)))
+    (check-distinct (mapcar (lambda (slot) (if (consp slot) (first slot) slot))
+                            slots))
+    (dolist (slot slots)
+      (when (consp slot)
+        (let ((keys (remove-if (lambda (key)
+                                 (member key '(:initarg :reader :writer
+                                               :accessor)))
+                               (keys (rest slot)))))
+          (check (subsetp keys '(:initform :type :allocation :documentation)))
+          (check-distinct keys))))
+    (check-distinct (mapcar #'first options))
+    (check (subsetp (mapcar #'first options)
+                    '(:metaclass :default-initargs :documentation)))
+    (check-distinct (keys (rest (assoc :default-initargs options))))))
 
 (defun expand-defclass (environment name superclass-names slots options)
+  (check-class-form slots options)
   (flet ((slot-form (slot)
            (let ((slot-name (if (consp slot) (first slot) slot))
                  (initargs ())
@@ -227,16 +299,14 @@ for which LAMBDA-LIST is NIL."
                          (setf rest-form (list* key `',value rest-form)))))
              `(list :name ',slot-name :initargs ',(reverse initargs)
                     :readers ',readers :writers ',writers ,@rest-form))))
-    `(progn
-       (funcall ',#'make-class ',environment ',name ',superclass-names
-                ',(second (assoc :metaclass options))
-                (list ,@(mapcar #'slot-form slots))
-                (list ,@(loop for (key value)
-                                on (rest (assoc :default-initargs options))
-                                by #'cddr
-                              collect `(list ',key ',value
-                                             (lambda () ,value)))))
-       ',name)))
+    `(funcall ',#'make-class ',environment ',name ',superclass-names
+              ',(second (assoc :metaclass options))
+              (list ,@(mapcar #'slot-form slots))
+              (list ,@(loop for (key value)
+                              on (rest (assoc :default-initargs options))
+                              by #'cddr
+                            collect `(list ',key ',value
+                                           (lambda () ,value)))))))
 
 ;;; Conditions stay Common Lisp's in both environments, since its functions
 ;;; signal them.
@@ -271,6 +341,34 @@ for which LAMBDA-LIST is NIL."
                       ,(if (stringp report) report `(function ,report)))))
        ',name)))
 
+;;; So do structures. Their initforms are evaluated in Common Lisp, not in the
+;;; environment.
+
+(defun define-structure (environment form)
+  "Evaluate FORM, which starts with DEFSTRUCT, and give ENVIRONMENT the result."
+  (let ((name (if (consp (second form)) (first (second form)) (second form)))
+        (expansion (macroexpand-1 form)))
+    (eval expansion)
+    (labels ((visit (form)
+               (case (and (consp form) (first form))
+                 (progn (mapc #'visit (rest form)))
+                 (defun
+                  (let ((function (second form)))
+                    (define-functions environment
+                      (list function (fdefinition function)))
+                    ;; Extrinsicl only knows the functions.
+                    (when (el:|gethash| function el:|*setf-expanders*|)
+                      (define-functions environment
+                        (list `(setf ,function)
+                              (eval `(lambda (value structure)
+                                       (setf (,function structure)
+                                             value)))))))))))
+      (visit expansion))
+    (let ((class (find-class name nil)))
+      (when class
+        (setf (environment-class name environment) class)))
+    name))
+
 (defun call-with-handlers (types-and-handlers function)
   "Call FUNCTION with handlers, each a predicate for conditions and a function."
   (handler-bind ((condition
@@ -295,6 +393,10 @@ for which LAMBDA-LIST is NIL."
             '(setf documentation) #'(setf documentation)))
     (flet ((define-macro (name function)
              (setf (clostrum:macro-function *client* run-time name) function)))
+      (define-macro 'defpackage
+        (lambda (form env)
+          (declare (ignore env))
+          `(funcall ',#'eval ',form)))
       ;; The reader makes forms of this macro.
       (let ((name (first '`(,x))))
         (define-macro name (macro-function name)))
@@ -346,6 +448,10 @@ for which LAMBDA-LIST is NIL."
           (declare (ignore env))
           (destructuring-bind (name superclasses slots &rest options) (rest form)
             (expand-defclass environment name superclasses slots options))))
+      (define-macro 'defstruct
+        (lambda (form env)
+          (declare (ignore env))
+          `(funcall ',#'define-structure ',environment ',form)))
       (define-macro 'define-condition
         (lambda (form env)
           (declare (ignore env))
@@ -375,11 +481,12 @@ for which LAMBDA-LIST is NIL."
         ((eq specializer 't) (find-class 't))
         (t (environment-class specializer environment))))
 
-(defmethod call-next ((environment clostrophilia) arguments next-methods)
+(defmethod call-next ((environment clostrophilia) arguments new-arguments
+                      next-methods)
   (when (null next-methods)
     (error "There is no next method."))
   (funcall (mop:method-function (first next-methods))
-           arguments (rest next-methods)))
+           (or new-arguments arguments) (rest next-methods)))
 
 (defun ensure-closette-accessor (environment class slot-name name writerp)
   (make-method environment
@@ -461,14 +568,16 @@ Lisp's, because Clostrophilia's own metaclasses are only being defined."
 (defun unbound-slot-value (environment instance location)
   (flet ((call (name &rest arguments)
            (apply (environment-function name environment) arguments)))
-    (call 'slot-unbound (instance-class instance) instance
-          (call 'clostrophilia:slot-definition-name
-                (find location
-                      (call 'clostrophilia:class-slots (instance-class instance))
-                      :key (environment-function
-                            'clostrophilia:slot-definition-location
-                            environment)
-                      :test #'eql)))))
+    (values
+     (call 'slot-unbound (instance-class instance) instance
+           (call 'clostrophilia:slot-definition-name
+                 (find location
+                       (call 'clostrophilia:class-slots
+                             (instance-class instance))
+                       :key (environment-function
+                             'clostrophilia:slot-definition-location
+                             environment)
+                       :test #'eql))))))
 
 (defparameter *source-directory*
   (merge-pathnames "../lib/clostrophilia/Code/"
@@ -595,337 +704,4 @@ Lisp's, because Clostrophilia's own metaclasses are only being defined."
             (lambda (function arguments lambda-list next-methods)
               (declare (ignore lambda-list))
               (funcall function arguments next-methods))))
-    environment))
-
-;;; The environment whose CLOS is Clostrophilia's
-
-(defun call-clostrophilia (environment name &rest arguments)
-  "Call the function that NAME has in the environment of Clostrophilia."
-  (apply (environment-function name (clostrophilia environment)) arguments))
-
-(defun make-metaobject (environment class-name &rest initargs)
-  (apply #'make-instance
-         (environment-class class-name (clostrophilia environment)) initargs))
-
-(defun metaclass-p (environment object)
-  (call-clostrophilia environment 'clostrophilia:classp object))
-
-(defun built-in-class-for (environment class)
-  "Clostrophilia's class for CLASS, one of Common Lisp's."
-  (let ((table (built-in-classes environment)))
-    (or (gethash class table)
-        (setf (gethash class table)
-              (make-metaobject
-               environment 'built-in-class
-               :name (class-name class)
-               :direct-superclasses
-               (mapcar (lambda (superclass)
-                         (built-in-class-for environment superclass))
-                       (mop:class-direct-superclasses class)))))))
-
-(defun class-of-object (environment object)
-  (if (instance-p object)
-      (instance-class object)
-      (built-in-class-for environment (class-of object))))
-
-(defun stamp (environment object)
-  (if (instance-p object)
-      (instance-access object -2)
-      (call-clostrophilia environment 'clostrophilia::unique-number
-                          (class-of-object environment object))))
-
-(defmethod make-generic-function ((environment clos) name lambda-list options)
-  (let ((combination (or (rest (assoc :method-combination options)) '(standard)))
-        (order (rest (assoc :argument-precedence-order options))))
-    (apply #'make-metaobject environment 'standard-generic-function
-           :name name :lambda-list lambda-list
-           :method-combination
-           (call-clostrophilia environment 'clostrophilia:find-method-combination
-                               nil (first combination) (rest combination))
-           (if order (list :argument-precedence-order order) ()))))
-
-(defmethod make-method ((environment clos) generic-function lambda-list qualifiers
-                        specializers function)
-  (let ((method (make-metaobject environment 'standard-method
-                                 :lambda-list lambda-list :qualifiers qualifiers
-                                 :specializers specializers :function function)))
-    (call-clostrophilia environment 'clostrophilia:add-method
-                        generic-function method)
-    method))
-
-(defmethod find-specializer ((environment clos) specializer)
-  (cond ((consp specializer)
-         (let ((table (eql-specializers environment))
-               (object (second specializer)))
-           (or (gethash object table)
-               (setf (gethash object table)
-                     (make-metaobject environment 'clostrophilia:eql-specializer
-                                      :object object)))))
-        (t (find-clos-class environment specializer))))
-
-(defun find-clos-method (environment generic-function qualifiers specializers
-                         errorp)
-  (flet ((get (name object)
-           (call-clostrophilia environment name object)))
-    (let ((specializers (mapcar (lambda (specializer)
-                                  (if (or (consp specializer)
-                                          (typep specializer 'class))
-                                      (find-specializer environment specializer)
-                                      specializer))
-                                specializers)))
-      (or (find-if (lambda (method)
-                     (and (equal qualifiers
-                                 (get 'clostrophilia:method-qualifiers method))
-                          (equal specializers
-                                 (get 'clostrophilia:method-specializers
-                                      method))))
-                   (get 'clostrophilia::generic-function-methods
-                        generic-function))
-          (when errorp
-            (error "~S has no method with the qualifiers ~S and the ~
-                    specializers ~S."
-                   generic-function qualifiers specializers))))))
-
-(defun find-clos-class (environment name &optional (errorp t))
-  (let ((class (environment-class name environment errorp)))
-    (if (typep class 'class)
-        (built-in-class-for environment class)
-        class)))
-
-(defmethod call-next ((environment clos) arguments next-methods)
-  (when (null next-methods)
-    (error "There is no next method."))
-  (funcall (call-clostrophilia environment 'clostrophilia:method-function
-                               (first next-methods))
-           arguments (rest next-methods)))
-
-(defmethod make-class ((environment clos) name superclass-names metaclass-name slots
-                       default-initargs)
-  (let ((class (make-metaobject
-                environment (or metaclass-name 'standard-class)
-                :name name
-                :direct-superclasses
-                (mapcar (lambda (name) (find-clos-class environment name))
-                        superclass-names)
-                :direct-slots slots
-                :direct-default-initargs default-initargs)))
-    (define-clos-class environment name class)
-    ;; Clostrophilia leaves it at making a place for the value.
-    (dolist (slot (call-clostrophilia
-                   environment 'clostrophilia:class-direct-slots class))
-      (when (eq :class (call-clostrophilia
-                        environment 'clostrophilia:slot-definition-allocation
-                        slot))
-        (let ((function (call-clostrophilia
-                         environment 'clostrophilia:slot-definition-initfunction
-                         slot)))
-          (setf (car (call-clostrophilia
-                      environment 'clostrophilia::slot-definition-storage slot))
-                (if function (funcall function) *unbound*)))))
-    class))
-
-;;; TYPEP and the like resolve types to those of Common Lisp, so one of these
-;;; classes, or its name, expands to a test.
-(defvar *predicates* (make-hash-table :test #'eq)
-  "The names of the tests for Clostrophilia's classes.")
-
-(defun define-clos-class (environment name class)
-  (let ((predicate (make-symbol (string name))))
-    (setf (gethash class *predicates*) predicate)
-    (setf (environment-class name environment) class
-          (environment-function predicate environment)
-          (lambda (object) (instance-of-class-p environment object class))
-          (clostrum-sys:type-expander *client* (run-time environment) name)
-          (lambda (form environment)
-            (declare (ignore form environment))
-            `(satisfies ,predicate)))))
-
-;;; Clostrum says that the name of a class has no expansion as a type.
-(defmethod clostrum:type-expander ((client client) environment name)
-  (or (clostrum-sys:type-expander
-       client (maclina.compile:run-time-environment client environment) name)
-      (call-next-method)))
-
-(defmethod clostrum:type-expand-1 ((client client) environment type)
-  (let ((predicate (and (not (typep type '(or symbol cons class)))
-                        (gethash type *predicates*))))
-    (if predicate
-        (values `(satisfies ,predicate) t)
-        (call-next-method))))
-
-(defun instance-of-class-p (environment object class)
-  (and (member (if (typep class 'class)
-                   (built-in-class-for environment class)
-                   class)
-               (call-clostrophilia
-                      environment 'clostrophilia:class-precedence-list
-                      (class-of-object environment object)))
-       t))
-
-(defun make-object (environment class &rest initargs)
-  (let ((class (if (symbolp class) (environment-class class environment) class)))
-    (if (typep class 'class)
-        (apply #'make-instance class initargs)
-        (multiple-value-bind (instance initargs)
-            (apply #'call-clostrophilia environment
-                   'clostrophilia:allocate-instance-using-class class initargs)
-          (apply (environment-function 'initialize-instance environment)
-                 instance initargs)
-          instance))))
-
-(defun make-clos (clostrophilia)
-  "An environment in which DEFCLASS, DEFGENERIC and DEFMETHOD make instances of
-the classes of CLOSTROPHILIA, which can only serve one."
-  (let ((environment (fill-environment
-                      (make-instance 'clos :clostrophilia clostrophilia))))
-    (labels
-          ((slot-exists-p (object name)
-             (and (find name
-                        (call-clostrophilia environment
-                                            'clostrophilia:class-slots
-                                            (class-of-object environment object))
-                        :key (environment-function
-                              'clostrophilia:slot-definition-name
-                              clostrophilia))
-                  t))
-           ;; Clostrophilia takes what SLOT-MISSING returns for a slot.
-           (slot-operator (name operation result)
-             (lambda (object slot-name)
-               (let ((class (class-of-object environment object)))
-                 (values
-                  (if (slot-exists-p object slot-name)
-                      (funcall result
-                               (call-clostrophilia environment name class object
-                                                   slot-name)
-                               object)
-                      (funcall result
-                               (funcall (environment-function 'slot-missing
-                                                              environment)
-                                        class object slot-name operation)
-                               object))))))
-           (value (value object) (declare (ignore object)) value)
-           (truth (value object) (declare (ignore object)) (if value t nil))
-           (object (value object) (declare (ignore value)) object)
-           (built-in-class-named (name)
-             (built-in-class-for environment (find-class name))))
-      (define-functions clostrophilia
-        (list
-         'clostrophilia::class-of+1
-         (lambda (object) (class-of-object environment object))
-         'clostrophilia::stamp+1
-         (lambda (object) (stamp environment object))
-         'clostrophilia::find-class-t (lambda () (built-in-class-named 't))
-         'clostrophilia::ensure-generic-function+1
-         (lambda (name &key lambda-list)
-           (ensure-function environment name lambda-list))
-         'slot-value
-         (slot-operator 'clostrophilia::slot-value-using-only-class 'slot-value
-                        #'value)))
-      (evaluate `(setq clostrophilia::*class-t+1* ',(built-in-class-named 't))
-                clostrophilia)
-      (define-functions environment
-        (list
-         'class-of (lambda (object) (class-of-object environment object))
-         'find-class (lambda (name &optional (errorp t) lexical-environment)
-                       (declare (ignore lexical-environment))
-                       (find-clos-class environment name errorp))
-         'class-name (environment-function 'clostrophilia:class-name
-                                           clostrophilia)
-         'method-qualifiers (environment-function 'clostrophilia:method-qualifiers
-                                                 clostrophilia)
-         'compute-applicable-methods
-         (environment-function 'compute-applicable-methods clostrophilia)
-         'add-method (lambda (generic-function method)
-                       (call-clostrophilia environment 'clostrophilia:add-method
-                                           generic-function method)
-                       generic-function)
-         'remove-method (lambda (generic-function method)
-                          (when (eq generic-function
-                                    (call-clostrophilia
-                                     environment
-                                     'clostrophilia:method-generic-function
-                                     method))
-                            (call-clostrophilia
-                             environment 'clostrophilia:remove-method
-                             generic-function method))
-                          generic-function)
-         'find-method (lambda (generic-function qualifiers specializers
-                               &optional (errorp t))
-                        (find-clos-method environment generic-function qualifiers
-                                          specializers errorp))
-         'ensure-generic-function
-         (lambda (name &key (lambda-list '(&rest arguments)))
-           (let ((run-time (run-time environment)))
-             (when (and (clostrum:fboundp *client* run-time name)
-                        (not (member
-                              (clostrum:fdefinition *client* run-time name)
-                              (generic-functions environment))))
-               (error "~S already names something other than a generic function."
-                      name)))
-           (ensure-function environment name lambda-list))
-         'allocate-instance
-         (lambda (class &rest initargs)
-           (values (apply #'call-clostrophilia environment
-                          'clostrophilia:allocate-instance-using-class
-                          class initargs)))
-         'slot-exists-p #'slot-exists-p
-         'make-instance (lambda (class &rest initargs)
-                          (apply #'make-object environment class initargs))
-         'slot-value
-         (slot-operator 'clostrophilia::slot-value-using-only-class 'slot-value
-                        #'value)
-         '(setf slot-value)
-         (lambda (value object name)
-           (let ((class (class-of-object environment object)))
-             (if (slot-exists-p object name)
-                 (call-clostrophilia
-                  environment '(setf clostrophilia::slot-value-using-only-class)
-                  value class object name)
-                 (funcall (environment-function 'slot-missing environment)
-                          class object name 'setf value)))
-           value)
-         'slot-boundp
-         (slot-operator 'clostrophilia::slot-boundp-using-only-class 'slot-boundp
-                        #'truth)
-         'slot-makunbound
-         (slot-operator 'clostrophilia::slot-makunbound-using-only-class
-                        'slot-makunbound #'object)
-         'clostrophilia::shared-initialize-aux-1
-         (environment-function 'clostrophilia::shared-initialize-aux
-                               clostrophilia)))
-      ;; The classes of the metaobjects, which are Clostrophilia's
-      (dolist (name '(class built-in-class standard-class generic-function
-                      standard-generic-function method standard-method
-                      method-combination))
-        (define-clos-class environment name
-          (environment-class name clostrophilia)))
-      (define-clos-class environment 'standard-object
-            (make-metaobject environment 'standard-class
-                             :name 'standard-object
-                             :direct-superclasses
-                             (list (built-in-class-named 't))))
-      (evaluate `(setq clostrophilia::*standard-object*
-                       ',(environment-class 'standard-object environment))
-                clostrophilia)
-      ;; Programs specialize these, so Clostrophilia calls those of the
-      ;; environment.
-      (loop for (name lambda-list form)
-              in '((slot-unbound (class object name)
-                    (error 'unbound-slot :name name :instance object))
-                   (slot-missing (class object name operation &optional value)
-                    (error "~S has no slot named ~S." object name))
-                   (no-applicable-method (function &rest arguments)
-                    (error "~S has no applicable method for ~S."
-                           function arguments)))
-            do (evaluate `(defgeneric ,name ,lambda-list
-                            (:method ,lambda-list ,form))
-                         environment)
-               (setf (environment-function name clostrophilia)
-                     (environment-function name environment)))
-      (dolist (file '("shared-initialize" "initialize-instance"
-                      "reinitialize-instance"))
-        (load-source (merge-pathnames
-                      (format nil "Standard-object-initialization/~A.lisp" file)
-                      *source-directory*)
-                     environment)))
     environment))

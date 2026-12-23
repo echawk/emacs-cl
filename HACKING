@@ -263,13 +263,19 @@ integrating them. Keep compatibility changes under `patches/`.
         '(defclass point () ((x :initarg :x :reader point-x)))
         environment)
 
+  Clostrophilia has no CHANGE-CLASS, doesn't update the instances of a
+  redefined class, and checks few forms and arguments. The file
+  `contrib/clostrophilia-clos-emcl.lisp` adds those, and defines Common Lisp's
+  functions in terms of Clostrophilia's. An instance has the stamp and the
+  slots that its class had when it was made. A redefined class gets a new stamp,
+  and CLASS-OF updates an instance that has an older one.
+
   `make check-clostrophilia` runs the ANSI suite's tests of objects in the
-  second environment, in about a minute. 565 of 776 pass. Most of the others
-  need what Clostrophilia doesn't have, like CHANGE-CLASS, updating instances
-  of redefined classes and checks of DEFCLASS forms, or what Extrinsicl
-  doesn't, like DEFSTRUCT. Before Clostrophilia can replace Closette it needs
-  those, callable instances, and classes and generic functions that are
-  instances of themselves. That is what SICL's later phases do.
+  second environment, in about a minute and a half. All 805 pass. Structures,
+  conditions and packages are those of Common Lisp there. Before Clostrophilia
+  can replace Closette it needs callable instances, its own class for each of
+  Common Lisp's, and classes and generic functions that are instances of
+  themselves. That is what SICL's later phases do.
 
 Native component checks
 -----------------------
