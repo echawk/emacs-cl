@@ -2,7 +2,7 @@
 
 Emacs Common Lisp is an implementation of Common Lisp, written in Emacs
 Lisp. It does not claim full conformance to the ANSI standard, but it
-passes all but 12 of the 21,796 tests in the March 2023 revision of the
+passes all but 6 of the 21,796 tests in the March 2023 revision of the
 [ANSI suite](https://gitlab.common-lisp.net/ansi-test/ansi-test); the rest
 are listed in `contrib/ansi-failures.txt`. CLOS is an extended Closette
 (the reference implementation from *The Art of the Metaobject Protocol*,

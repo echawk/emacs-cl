@@ -2938,6 +2938,84 @@ DONE" #t nil :closed))
     (type-error (e) (type-error-datum e)))
   70)
 
+;;; Compiled code refers to a (SETF NAME) function through a symbol.
+(deftest "compiled calls see new definitions of a setf function"
+  (let ((call (compile nil '(lambda (x) (setf (setf-function-test x) 1)))))
+    (list (handler-case (funcall call 5) (undefined-function () :undefined))
+          (progn (defun (setf setf-function-test) (new x) (list new x))
+                 (funcall call 5))
+          (progn (setf (fdefinition '(setf setf-function-test))
+                       (lambda (new x) (+ new x)))
+                 (funcall call 5))
+          (progn (fmakunbound '(setf setf-function-test))
+                 (handler-case (funcall call 5)
+                   (undefined-function (c) (cell-error-name c))))))
+  (:undefined (1 5) 6 (setf setf-function-test)))
+
+(defclass accessor-cache-test () ((a :initform 1 :accessor cached-a)))
+(defclass accessor-cache-test-2 (accessor-cache-test)
+  ((b :initform 2) (a :allocation :class)))
+
+(deftest "accessors find a slot after the class or the instance changes"
+  (let ((x (make-instance 'accessor-cache-test))
+        (y (make-instance 'accessor-cache-test-2))
+        (results nil))
+    (flet ((note (value) (push value results)))
+      (note (cached-a x)) (note (cached-a x))
+      (note (setf (cached-a y) 5))
+      (note (cached-a (make-instance 'accessor-cache-test-2)))
+      (note (cached-a x))
+      (eval '(defclass accessor-cache-test ()
+              ((z :initform 9) (a :initform 1 :accessor cached-a))))
+      (note (cached-a x))
+      (note (setf (cached-a x) 7)) (note (cached-a x))
+      (slot-makunbound x 'a)
+      (note (handler-case (cached-a x) (unbound-slot () :unbound))))
+    (nreverse results))
+  (1 1 5 5 1 1 7 7 :unbound))
+
+(deftype type-test-small () '(integer 0 (10)))
+
+(deftest "type tests in compiled code agree with TYPEP"
+  (let ((mismatches nil))
+    (dolist (type '(symbol keyword null cons list atom integer fixnum bignum
+                    bit unsigned-byte signed-byte float double-float ratio
+                    rational real number complex character string
+                    simple-vector bit-vector vector array sequence hash-table
+                    package pathname function stream t nil
+                    (integer 0 5) (integer (0) *) (float 0.0 1.0)
+                    (member a 1 2.0) (eql 1.5) (or string (integer 3))
+                    (and integer (not (eql 3))) (not symbol) type-test-small
+                    (vector t 3) (cons integer) (unsigned-byte 3) (mod 4)
+                    (satisfies evenp-integer) boolean standard-object class)
+                  mismatches)
+      (let ((test (compile nil `(lambda (x) (typep x ',type)))))
+        (dolist (x (list nil t 'a :k 0 1 3 5 -1 2.0 0.5 1.5 3/4 #c(1 2)
+                         (expt 10 30) #\a "abc" #(1 2 3) #*101 '(1 2)
+                         (make-hash-table) *package* #p"a" #'car
+                         *standard-output* (find-class 'class)))
+          (unless (eq (funcall test x) (typep x type))
+            (push (list type x) mismatches))))))
+  nil)
+
+(defun evenp-integer (x) (and (integerp x) (evenp x)))
+
+(deftest "strings of bytes and of characters compare alike"
+  (let ((bytes (make-string 2 :initial-element (code-char 233)))
+        (other (concatenate 'string (list (code-char 233) (code-char 233)))))
+    (list (equal bytes other) (equalp bytes (string-upcase other))
+          (search other bytes) (equal bytes "ab") (equalp "aBc" "AbC")
+          (search "lo" "hello") (search "lo" "hello" :end2 4)
+          (search "l" "hello" :start2 3)))
+  (#t #t 0 nil #t 3 nil 3))
+
+(deftest "the reader handles escapes, comments and strings in one text"
+  (let ((*package* (find-package "KEYWORD")))
+    (mapcar (lambda (x) (if (symbolp x) (symbol-name x) x))
+            (read-from-string
+             (format nil "(a|b c|d \\e ; no ) here~%\"x\\\"y\" #|a #|b|# |#1.5 foo.bar)"))))
+  ("Ab cD" "e" "x\"y" 1.5 "FOO.BAR"))
+
 (format t "~&~@
   All tests completed.~@
   ~@

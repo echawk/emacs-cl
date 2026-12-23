@@ -1,0 +1,38 @@
+;;;; Times about 240 operators on small arguments, and prints the slowest first
+;;;; in microseconds a call.  Run it with bin/emcl-bench --operators.  It finds
+;;;; functions that are much slower than their neighbours.
+
+(defpackage #:operator-benchmark (:use #:common-lisp))
+(in-package #:operator-benchmark)
+
+(defstruct pt x (y 0))
+(defstruct (pt3 (:include pt)) z)
+(defclass k () ((a :initform 1 :accessor ka)))
+(defgeneric g (x)) (defmethod g ((x integer)) x)
+(deftype small () '(integer 0 9))
+(defvar *results* nil)
+(defvar *p* (make-pt3 :x 1)) (defvar *k* (make-instance 'k)) (defvar *v* (make-array 10 :initial-element 1))
+(defvar *l* (loop for i below 20 collect i)) (defvar *av* (make-array 10 :adjustable t :fill-pointer 5 :initial-element 0))
+(defvar *h* (make-hash-table)) (defvar *he* (make-hash-table :test 'equal)) (setf (gethash "abc" *he*) 1)
+(defvar *s* (copy-seq "hello world")) (defvar *o* (make-string-output-stream)) (defvar *bv* (make-array 8 :element-type 'bit :initial-element 0))
+(defvar *m* (make-array '(4 4) :initial-element 0)) (defvar *q* 3/4) (defvar *c* #c(1 2)) (defvar *big* (expt 3 60))
+(defmacro ops (&rest forms)
+ `(progn ,@(loop for f in forms collect
+   `(let ((fn (compile nil '(lambda (n x y l v s) (dotimes (i n) ,f)))))
+      (funcall fn 10 3 'b *l* *v* *s*)
+      (let ((best 1e9)) (dotimes (r 3) (let ((s (el:|float-time|))) (funcall fn 2000 3 'b *l* *v* *s*) (setq best (min best (- (el:|float-time|) s)))))
+        (push (cons (* 500 best) ',f) *results*))))))
+(ops nil (eql x y) (eql 'a y) (equal "abc" s) (equal s "hello world") (equal l l) (equal '(1 2 3) '(1 2 4)) (equalp s "Hello World") (char= #\a #\b) (char< #\a #\b) (char-code #\a) (code-char 65) (char-upcase #\a) (digit-char-p #\7) (alpha-char-p #\a)
+ (typep x 'integer) (typep x '(or symbol string)) (typep *p* 'pt) (typep *k* 'k) (typep x 'small) (typep x '(member 1 2 3)) (typecase y (integer 1) (string 2) (symbol 3)) (etypecase x (string 1) (integer 3)) (check-type x integer) (type-of x) (class-of x) (coerce l 'vector) (coerce x 'double-float)
+ (case y (a 1) (b 2)) (case x (1 1) (2 2) (3 3)) (ecase x (3 1)) (cond ((eq x y) 1) (t 2)) (when (and x y) 1) (loop for e in l sum e) (loop for e across v collect e) (dolist (e l) e) (do ((i 0 (1+ i))) ((= i 5))) (let ((k 0)) (loop (when (> (incf k) 5) (return))))
+ (pt-x *p*) (setf (pt-x *p*) 1) (make-pt :x 1) (copy-pt *p*) (pt-p *p*) (ka *k*) (setf (ka *k*) 1) (slot-value *k* 'a) (with-slots (a) *k* a) (g x) (make-instance 'k)
+ (aref v 1) (setf (aref v 1) 2) (svref v 1) (aref *av* 1) (aref *m* 1 2) (setf (aref *m* 1 2) 3) (char s 1) (schar s 1) (setf (char s 1) #\e) (bit *bv* 1) (elt l 1) (length l) (length v) (length s) (vector 1 2 3) (make-array 10) (make-array 10 :element-type 'bit) (vector-push-extend 1 (progn (setf (fill-pointer *av*) 0) *av*)) (fill-pointer *av*) (array-dimension v 0)
+ (car l) (cadr l) (nth 3 l) (nthcdr 3 l) (last l) (list 1 2 3) (list* 1 2 l) (append l l) (reverse l) (nreverse (list 1 2 3)) (mapcar #'1+ l) (mapc #'identity l) (mapcan #'list l) (member 5 l) (member 5 l :test #'equal) (assoc 'b '((a . 1) (b . 2))) (assoc "b" '(("a" . 1) ("b" . 2)) :test #'string=) (getf '(:a 1 :b 2) :b) (push 1 l) (pop l) (pushnew 3 l) (union '(1 2) '(2 3)) (remove 3 l) (remove-if #'evenp l) (find 5 l) (find 5 l :key #'1+) (find-if #'evenp l) (position 5 l) (count 5 l) (reduce #'+ l) (every #'integerp l) (some #'null l) (sort (list 3 1 2) #'<) (sort (list 3 1 2) #'< :key #'identity) (subseq l 1 3) (copy-list l) (copy-seq v) (concatenate 'list l l) (concatenate 'string "a" "b") (subseq s 1 3) (search "wor" s) (mismatch "abc" "abd") (fill v 1) (replace v v) (map 'list #'1+ l) (map nil #'identity s) (delete-duplicates (list 1 2 1)) (butlast l) (subst 1 2 l) (substitute 1 2 l) (tree-equal l l) (last l 2)
+ (string= s "hello") (string< s "hello") (string-equal s "hello") (string-upcase s) (string-trim " " s) (string 'a) (symbol-name 'a) (intern "FOO") (find-symbol "CAR") (make-symbol "x") (gensym) (symbol-value '*h*) (get 'a 'b) (setf (get 'a 'b) 1) (make-string 3) (parse-integer "123") (char-equal #\a #\A) (symbol-package 'car)
+ (gethash 1 *h*) (setf (gethash x *h*) 1) (gethash "abc" *he*) (setf (gethash "abc" *he*) 1) (gethash '(1 2) *he*) (remhash 1 *h*) (maphash #'list *h*) (make-hash-table) (hash-table-count *h*) (sxhash s) (sxhash '(1 2 a))
+ (+ x 1) (+ x 1 2) (* x 1.5) (/ x 2) (floor x 2) (mod x 2) (truncate x 2) (round 2.5) (ash x 2) (logand x 1) (logior x 1 2) (max x 2) (min 1 x) (abs x) (evenp x) (zerop x) (plusp x) (sqrt 2.0) (expt 2 10) (expt 2.0 3) (gcd 12 18) (float x) (* *big* *big*) (+ *q* 1) (* *q* *q*) (+ *c* 1) (= x 3) (= x 3 3) (/= x 2) (1+ x) (random 10) (integer-length x) (isqrt 100) (sin 1.0) (ldb (byte 4 0) x) (dpb 1 (byte 4 0) x) (logbitp 1 x) (numerator *q*) (rational 0.5)
+ (funcall #'identity x) (apply #'+ l) (funcall 'car l) (multiple-value-bind (a b) (values 1 2) a) (multiple-value-list (values 1 2)) (multiple-value-call #'list (values 1 2)) (values x y) (nth-value 1 (floor 3 2)) (block nil (return 1)) (catch 'a 1) (catch 'a (throw 'a 1)) (unwind-protect 1 2) (handler-case 1 (error () 2)) (handler-case (error "x") (error () 2)) (ignore-errors (car 1)) (handler-bind ((error #'identity)) 1) (restart-case 1 (abort () 2)) (with-simple-restart (abort "x") 1) (tagbody a) (let ((*print-base* 10)) 1) (progv '(a) '(1) 1) (destructuring-bind (a &optional b &key c) '(1 2 :c 3) (list a b c)) (constantly 1) (complement #'null) (make-condition 'error) (signal 'warning)
+ (write-char #\a *o*) (write-string "abc" *o*) (princ 1 *o*) (prin1 "abc" *o*) (prin1 'foo *o*) (format nil "~A" x) (format nil "~D" x) (format nil "~5D" x) (format nil "~S" "abc") (format nil "~{~A~}" l) (format nil "~5,2F" 1.5) (princ-to-string x) (prin1-to-string l) (with-output-to-string (o) (write-char #\a o)) (with-input-from-string (i "abc") (read-char i)) (read-from-string "(a b 1)") (get-output-stream-string *o*) (terpri *o*) (make-string-output-stream) (pathname "a/b.c") (namestring #p"a/b.c") (merge-pathnames "a") (get-universal-time) (list-length l) (identity x) (not x) (eval '(+ 1 2)) (macroexpand-1 '(when a b)) (functionp #'car) (fboundp 'car) (boundp 'x) (subtypep 'integer 'number) (constantp 1) (copy-tree l)
+)
+(let ((base (car (find nil *results* :key #'cdr))))
+ (dolist (r (sort (copy-list *results*) #'> :key #'car)) (el:|princ| (el:|format| (el:|concat| "%8.2f %S" (el:|string| 10)) (- (car r) base) (cdr r)))))

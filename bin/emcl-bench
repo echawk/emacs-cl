@@ -1,9 +1,17 @@
 #!/bin/sh
 # Print timings in milliseconds.  With arguments, run only those benchmarks.
 #
+# With --operators, print the microseconds that each of about 240 operators
+# takes for a small argument, the slowest first.
+#
 #   bin/emcl-bench > before.txt; ...; bin/emcl-bench | join -a 1 before.txt -
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
+
+if [ "${1:-}" = --operators ]; then
+    exec "$root/bin/emcl" --non-interactive \
+        --load "$root/contrib/benchmark-operators.lisp"
+fi
 
 if [ "$#" -eq 0 ]; then
     "${EMACS:-emacs}" -Q --batch --eval "

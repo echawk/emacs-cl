@@ -21,7 +21,7 @@ To measure the whole suite, or to see what a change did, use the parallel
 runner. It interrupts tests that hang, restarts after a crash, and compares
 the failures with contrib/ansi-failures.txt:
 
-  bin/emcl-ansi-report                       # everything, about 15 minutes
+  bin/emcl-ansi-report                       # everything, about 3 minutes
   bin/emcl-ansi-report cons numbers/oneplus  # chapters, or files in one
   bin/emcl-ansi-report --test CAR.1 cons     # single tests
   bin/emcl-ansi-report --limit 60 --update   # record the failures
@@ -30,6 +30,28 @@ It exits with 1 when a test fails that isn't in that file. Logs with the
 expected and actual values are in the directory given by --out. The recorded
 failures are from the ansi-test revision of March 2023 on Emacs 29.3 with
 byte code, not from the pinned revision.
+
+These tests still fail, and are left that way:
+
+* MAKE-CONDITION.4 wants a condition of type (AND SIMPLE-ERROR TYPE-ERROR),
+  a class that nothing defines. The suite notes that the standard is unclear.
+* TREE-EQUAL.16 needs two empty strings that aren't EQ. Emacs has only one.
+* SHIFTF.7 expects another order of evaluation than SBCL and we have.
+* LOGICAL-PATHNAME.ERROR.9 evaluates a form with a lexical variable of the
+  test in it, which no implementation can pass.
+* OPEN.OUTPUT.30 and OPEN.IO.30 expect OPEN to make a new version of a file
+  that exists. Files have no versions here, so it signals an error, like SBCL.
+
+bin/emcl-bench measures how long things take, in milliseconds, and
+bin/emcl-bench --operators does so for single operators:
+
+  bin/emcl-bench > before
+  bin/emcl-bench eval read            # only these
+  bin/emcl-bench | join -a 1 before -
+
+The build ends by saving an image with all of emacs-cl in it, from which
+bin/emcl starts; see lisp/emcl-image.el. bin/emcl loads the files as before
+if one of them is newer than the image, or if EMACS_CL_COMPILER is set.
 
 `make check-ansi` uses the submodule's checked-out revision in a temporary
 directory because the harness compiles files and writes to its sandbox.
@@ -85,6 +107,7 @@ has changed since:
   instance.
 * A method function takes the list of arguments and the next method: a
   function, or the method itself if there is none.
+* Accessor methods remember the layout and the location that they used last.
 * Valid initialization arguments are cached for each class, until a method is
   added or a class changes.
 
@@ -109,6 +132,19 @@ own. Multiple values are passed in NVALS and MVALS: the forms of a function
 that don't deliver its values are compiled for one value or for effect, and
 needn't maintain these variables. A runtime function written in Emacs Lisp
 that says nothing about its values is taken to return one.
+
+The evaluator (lisp/cl-eval.el) counts how often it calls a function or
+repeats a loop, and has the compiler take over after 50 times. Variables of
+the evaluator are cells of alists. evaluator-environment makes the compiler
+refer to those cells, so that interpreted closures and the compiled code
+share them. A form that the compiler warns about stays interpreted.
+
+A function named (SETF FOO) is also the definition of an uninterned symbol,
+which setf-function-name returns, so that compiled code can call it like any
+other function. set-setf-definition keeps both up to date.
+
+TYPEP of a constant type is compiled to host tests if type-test-code knows
+the type. *type-tests* lists the simple ones, and has room for more.
 
 Emacs calls signal-host-error (lisp/cl-eval.el) for each host error, which
 makes it a Common Lisp condition. Code that calls a host library with its
