@@ -7,9 +7,11 @@ passes all but 6 of the 21,796 tests in the March 2023 revision of the
 are listed in `contrib/ansi-failures.txt`. CLOS is an extended Closette
 (the reference implementation from *The Art of the Metaobject Protocol*,
 vendored as `lisp/closette.lisp`) and covers part of the metaobject
-protocol. The first use of the pretty printer, or of a `FORMAT` directive
-beyond the simple ones, takes a second or two because it loads the
-libraries that implement them. It needs Emacs 27 or later.
+protocol. `make` saves an image of about 25 MB, from which `bin/emcl`
+starts in a tenth of a second. When you load it in Emacs, the first use of
+the pretty printer, or of a `FORMAT` directive beyond the simple ones, takes
+a second or two because it loads the libraries that implement them. It
+needs Emacs 27 or later.
 
 This implementation provides a Common Lisp environment, separate from
 Emacs Lisp, running in Emacs. It does not intend to extend Emacs Lisp
