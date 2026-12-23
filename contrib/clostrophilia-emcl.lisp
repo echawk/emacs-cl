@@ -9,3 +9,10 @@
 
 (setf closette::*long-method-combination-expander* #'long-form-expander)
 (pushnew :clostrophilia-method-combination-expander *features*)
+
+;; It also has the protocol for dependents of classes and generic functions.
+;; Closette keeps them, and reports what happens to a metaobject.
+(setf (fdefinition 'mop:add-dependent) #'add-dependent
+      (fdefinition 'mop:remove-dependent) #'remove-dependent
+      (fdefinition 'mop:map-dependents) #'map-dependents
+      (fdefinition 'mop:update-dependent) #'update-dependent)

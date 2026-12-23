@@ -37,6 +37,9 @@
    '("lib/clostrophilia/Code/" "Package/packages"
      "Method-combination/condition-types" "Method-combination/method-group-specifier"
      "Method-combination/method-discriminator" "Method-combination/long-form-expansion")
+   '("contrib/" "clostrophilia-classes-emcl")
+   '("lib/clostrophilia/Code/" "Dependent-maintenance/generic-functions"
+     "Dependent-maintenance/methods")
    '("contrib/" "clostrophilia-emcl")
    '("lib/concrete-syntax-tree/" "packages" "generic-functions" "conditions"
      "utilities" "cst" "cons-cst" "listify" "cstify" "cst-from-expression"

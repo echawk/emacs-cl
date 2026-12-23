@@ -3024,6 +3024,220 @@ DONE" #t nil :closed))
              (format nil "(a|b c|d \\e ; no ) here~%\"x\\\"y\" #|a #|b|# |#1.5 foo.bar)"))))
   ("Ab cD" "e" "x\"y" 1.5 "FOO.BAR"))
 
+;;; Metaobjects that a program supplies
+
+(defvar *slot-log* nil)
+(defclass logged-class (standard-class) ())
+(defmethod c2mop:validate-superclass ((class logged-class) (super standard-class))
+  t)
+(defclass logged-direct-slot (c2mop:standard-direct-slot-definition)
+  ((note :initarg :note :initform nil :accessor slot-note)))
+(defclass logged-effective-slot (c2mop:standard-effective-slot-definition)
+  ((note :initform nil :accessor slot-note)))
+(defmethod c2mop:direct-slot-definition-class ((class logged-class) &rest args)
+  (declare (ignore args))
+  (find-class 'logged-direct-slot))
+(defmethod c2mop:effective-slot-definition-class
+    ((class logged-class) &rest args)
+  (declare (ignore args))
+  (find-class 'logged-effective-slot))
+(defmethod c2mop:compute-effective-slot-definition :around
+    ((class logged-class) name directs)
+  (let ((slot (call-next-method)))
+    (setf (slot-note slot) (list name (slot-note (first directs))))
+    slot))
+(defmethod c2mop:slot-value-using-class :before
+    ((class logged-class) object slot)
+  (push (list :read (slot-note slot)) *slot-log*))
+(defmethod (setf c2mop:slot-value-using-class) :before
+    (new (class logged-class) object slot)
+  (push (list :write (c2mop:slot-definition-name slot) new) *slot-log*))
+(defmethod c2mop:slot-boundp-using-class :before
+    ((class logged-class) object slot)
+  (push (list :boundp (c2mop:slot-definition-name slot)) *slot-log*))
+
+(defclass logged-item ()
+  ((a :initarg :a :accessor logged-item-a :note "first")
+   (b :initform 2 :reader logged-item-b))
+  (:metaclass logged-class))
+
+(deftest "a metaclass has its own slot definitions and slot access"
+  (let ((item (make-instance 'logged-item :a 1)))
+    (setq *slot-log* nil)
+    (list (logged-item-a item)
+          (setf (logged-item-a item) 5)
+          (slot-value item 'b)
+          (slot-boundp item 'a)
+          (slot-exists-p item 'c)
+          (progn (slot-makunbound item 'a) (slot-boundp item 'a))
+          (handler-case (logged-item-a item)
+            (unbound-slot (c) (cell-error-name c)))
+          (reverse *slot-log*)))
+  (1 5 2 #t nil nil a
+   ((:read (a "first")) (:write a 5) (:read (b nil)) (:boundp a) (:boundp a)
+    (:read (a "first")))))
+
+(defclass slot-definition-test ()
+  ((x :initarg :x :initform (+ 1 2) :type integer :reader slot-definition-test-x
+      :documentation "doc")
+   (y :allocation :class :initform 4)))
+
+(deftest "slot definitions are instances"
+  (let* ((class (find-class 'slot-definition-test))
+         (direct (first (c2mop:class-direct-slots class)))
+         (effective (first (c2mop:class-slots class)))
+         (made (make-instance 'c2mop:standard-direct-slot-definition
+                              :name 'q :initargs '(:q) :readers '(q-of))))
+    (list (typep direct 'c2mop:standard-direct-slot-definition)
+          (typep effective 'c2mop:standard-effective-slot-definition)
+          (typep effective 'c2mop:direct-slot-definition)
+          (c2mop:slot-definition-initform direct)
+          (funcall (c2mop:slot-definition-initfunction direct))
+          (c2mop:slot-definition-readers direct)
+          (documentation direct t)
+          (c2mop:slot-definition-location effective)
+          (consp (c2mop:slot-definition-location
+                  (second (c2mop:class-slots class))))
+          (c2mop:slot-definition-name made)
+          (c2mop:slot-definition-allocation made)))
+  (#t #t nil (+ 1 2) 3 (slot-definition-test-x) "doc" 0 #t q :instance))
+
+(defclass watcher () ((seen :initform () :accessor watcher-seen)))
+(defmethod c2mop:update-dependent (metaobject (watcher watcher) &rest args)
+  (push (first args) (watcher-seen watcher)))
+(defclass watched () ())
+(defgeneric watched-generic (x))
+
+(deftest "dependents hear of changes to classes and generic functions"
+  (let ((of-class (make-instance 'watcher))
+        (of-function (make-instance 'watcher))
+        (mapped ()))
+    (c2mop:add-dependent (find-class 'watched) of-class)
+    (c2mop:add-dependent #'watched-generic of-function)
+    (reinitialize-instance (find-class 'watched) :documentation "x")
+    (remove-method #'watched-generic
+                   (eval '(defmethod watched-generic ((x watched)) 1)))
+    (c2mop:map-dependents #'watched-generic
+                          (lambda (x) (push (eq x of-function) mapped)))
+    (c2mop:remove-dependent #'watched-generic of-function)
+    (remove-method #'watched-generic
+                   (eval '(defmethod watched-generic ((x watched)) 1)))
+    (list (watcher-seen of-class) (reverse (watcher-seen of-function)) mapped))
+  ((:documentation) (add-method remove-method) (#t)))
+
+(defclass incompatible-class (standard-class) ())
+
+(deftest "a class can't inherit from one with an incompatible metaclass"
+  (handler-case
+      (eval '(defclass incompatible (watched) ()
+              (:metaclass incompatible-class)))
+    (error () :rejected))
+  :rejected)
+
+(defgeneric foreign-method (x) (:method ((x number)) (list :number x)))
+
+(deftest "a program can give the function of a method"
+  (progn
+    (add-method #'foreign-method
+                (make-instance
+                 'standard-method
+                 :lambda-list '(x) :qualifiers ()
+                 :specializers (list (find-class 'integer))
+                 :function
+                 (lambda (args next)
+                   (list :integer args (length next)
+                         (funcall (c2mop:method-function (first next))
+                                  args (rest next))))))
+    (list (foreign-method 3) (foreign-method 1.5)))
+  ((:integer (3) 1 (:number 3)) (:number 1.5)))
+
+(defclass wrapping-function (standard-generic-function) ()
+  (:metaclass c2mop:funcallable-standard-class))
+(defmethod c2mop:compute-effective-method
+    ((gf wrapping-function) combination methods)
+  `(list :wrapped ,(call-next-method)))
+(defgeneric wrapped (x)
+  (:generic-function-class wrapping-function)
+  (:method ((x integer)) (list :int (call-next-method)))
+  (:method ((x t)) x)
+  (:method :before ((x t)) nil)
+  (:method :around ((x integer)) (list :around (call-next-method))))
+
+(deftest "a program can compute effective methods"
+  (list (wrapped 3) (wrapped 'a))
+  ((:wrapped (:around (:int 3))) (:wrapped a)))
+
+(defclass reversing-function (standard-generic-function) ()
+  (:metaclass c2mop:funcallable-standard-class))
+(defmethod c2mop:compute-applicable-methods-using-classes
+    ((gf reversing-function) classes)
+  (values (reverse (call-next-method)) t))
+(defmethod compute-applicable-methods ((gf reversing-function) args)
+  (reverse (call-next-method)))
+(defgeneric reversed (x)
+  (:generic-function-class reversing-function)
+  (:method ((x integer)) :integer)
+  (:method ((x t)) :t))
+(defgeneric eql-or-t (x) (:method ((x (eql 3))) 3) (:method ((x t)) x))
+
+(deftest "a program can compute the applicable methods"
+  (list (reversed 3)
+        (nth-value 1 (c2mop:compute-applicable-methods-using-classes
+                      #'eql-or-t (list (class-of 3))))
+        (length (c2mop:compute-applicable-methods-using-classes
+                 #'eql-or-t (list (class-of "x")))))
+  (:t nil 1))
+
+(defclass counting-function (standard-generic-function) ()
+  (:metaclass c2mop:funcallable-standard-class))
+(defvar *counted* 0)
+(defmethod c2mop:make-method-lambda
+    ((gf counting-function) method lambda environment)
+  (call-next-method gf method
+                    `(lambda ,(second lambda) (incf *counted*) ,@(cddr lambda))
+                    environment))
+(defgeneric counted (x) (:generic-function-class counting-function))
+(defmethod counted ((x integer)) (list 1 (call-next-method)))
+(defmethod counted ((x t)) 2)
+
+(deftest "a program can process the bodies of methods"
+  (progn (setq *counted* 0) (list (counted 1) *counted*))
+  ((1 2) 2))
+
+(deftest "a method combination is an object"
+  (list (typep (c2mop:generic-function-method-combination #'counted)
+               'method-combination)
+        (eq (c2mop:find-method-combination #'counted 'progn ())
+            (c2mop:find-method-combination #'wrapped 'progn ()))
+        (handler-case (c2mop:find-method-combination #'counted 'foreign-method ())
+          (error () :unknown)))
+  (#t #t :unknown))
+
+(defclass default-class (standard-class) ())
+(defmethod c2mop:validate-superclass
+    ((class default-class) (super standard-class))
+  t)
+(defmethod c2mop:compute-default-initargs ((class default-class))
+  (list* (list :z ''zed (constantly 'zed)) (call-next-method)))
+(defclass default-item () ((z :initarg :z :reader default-item-z))
+  (:metaclass default-class))
+
+(deftest "a metaclass can add default initialization arguments"
+  (list (default-item-z (make-instance 'default-item))
+        (default-item-z (make-instance 'default-item :z 1)))
+  (zed 1))
+
+(deftest "ENSURE-CLASS makes a class with accessors"
+  (progn
+    (c2mop:ensure-class 'ensured-class
+                        :direct-superclasses '(slot-definition-test)
+                        :direct-slots '((:name w :initargs (:w)
+                                         :readers (ensured-class-w))))
+    (let ((instance (make-instance 'ensured-class :w 6)))
+      (list (funcall 'ensured-class-w instance)
+            (slot-definition-test-x instance))))
+  (6 3))
+
 (format t "~&~@
   All tests completed.~@
   ~@
