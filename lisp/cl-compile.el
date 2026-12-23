@@ -905,7 +905,7 @@ whole form, if compiler macros should see it."
 	 (global-p (eq (car-safe fn) 'QUOTE))
 	 (localp (and name (not global-p)
 		      (nth-value 1 (function-information name env))))
-	 (macro (when (and form name (not localp))
+	 (macro (when (and form name (not localp) (not (notinline-p name env)))
 		  (COMPILER-MACRO-FUNCTION name env)))
 	 (expansion (if macro
 			(FUNCALL *MACROEXPAND-HOOK* macro form env)

@@ -1175,6 +1175,36 @@
       (storage-condition () :exhausted)))
   :exhausted)
 
+(define-compiler-macro notinline-test (x) `(list :macro ,x))
+(defun notinline-test (x) (list :function x))
+
+(deftest "NOTINLINE turns off compiler macros"
+  (mapcar (lambda (body) (funcall (compile nil `(lambda (x) ,@body)) 1))
+          '(((notinline-test x))
+            ((declare (notinline notinline-test)) (notinline-test x))
+            ((declare (notinline notinline-test))
+             (locally (declare (inline notinline-test)) (notinline-test x)))))
+  ((:macro 1) (:function 1) (:macro 1)))
+
+(defgeneric traced-generic-test (x))
+
+(deftest "a traced generic function takes new methods"
+  (progn
+    (trace traced-generic-test)
+    (unwind-protect
+         (let ((output (with-output-to-string (*trace-output*)
+                         (eval '(defmethod traced-generic-test ((x t)) (list x)))
+                         (assert (equal (traced-generic-test 1) '(1))))))
+           (list (trace) (plusp (length output))))
+      (untrace traced-generic-test)))
+  ((traced-generic-test) #t))
+
+(deftest "SYMBOL-FUNCTION accepts whatever is FBOUNDP"
+  (list (symbol-function 'with-standard-io-syntax) (symbol-function 'if)
+        (functionp (symbol-function 'car))
+        (handler-case (symbol-function (gensym)) (undefined-function () :none)))
+  (nil nil #t :none))
+
 (deftest "host objects have a type and a description"
   (let ((buffer (el:|current-buffer|)))
     (list (typep buffer (type-of buffer)) (typep 1 (type-of buffer))

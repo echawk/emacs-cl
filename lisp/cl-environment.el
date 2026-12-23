@@ -245,6 +245,11 @@
        (VALUES-LIST values)))
    name (FDEFINITION name)))
 
+(defun untraced-fdefinition (name)
+  "The function NAME, without the wrapper that TRACE puts around it."
+  (or (cdr (assoc name *traced-functions*))
+      (FDEFINITION name)))
+
 (defun trace-fn (name)
   (unless (assoc name *traced-functions*)
     (push (cons name (FDEFINITION name)) *traced-functions*)

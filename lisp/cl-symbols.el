@@ -72,10 +72,13 @@
 (defun SYMBOL-FUNCTION (symbol)
   (unless (symbolp symbol)
     (type-error symbol 'SYMBOL))
-  (unless (fboundp symbol)
+  (unless (FBOUNDP symbol)
     (ERROR 'UNDEFINED-FUNCTION (kw NAME) symbol))
-  (let ((fn (symbol-function symbol)))
+  (let ((fn (and (fboundp symbol) (symbol-function symbol))))
     (cond
+      ;; Macros and special operators.
+      ((null fn)
+       nil)
       ((and (consp fn)
 	    (eq (car fn) 'macro))
        nil)

@@ -403,6 +403,13 @@
    (member fn (aref env 5))
    nil))
 
+(defun notinline-p (name env)
+  "Whether calls to the function NAME are declared NOTINLINE."
+  (let ((declaration (assoc (list 'NOTINLINE name) (aref env 4))))
+    (if declaration
+	(cdr declaration)
+      (member name *notinline-functions*))))
+
 (defun lexical-function (name env)
   (cdr-safe (assoc name (aref env 6))))
 
@@ -445,10 +452,15 @@
     (setq lexicals (nreverse lexicals))
     (setq var-local (append lexicals symbol-macro var-local))
     (dolist (decl declare)
-      (when (eq (first decl) 'SPECIAL)
-	(dolist (var (rest decl))
-	  (push (cons var :special) var-info)
-	  (setq lexicals (remq var lexicals)))))
+      (case (first decl)
+	(SPECIAL
+	 (dolist (var (rest decl))
+	   (push (cons var :special) var-info)
+	   (setq lexicals (remq var lexicals))))
+	((INLINE NOTINLINE)
+	 (dolist (name (rest decl))
+	   (push (cons (list 'NOTINLINE name) (eq (first decl) 'NOTINLINE))
+		 fn-info)))))
     (dolist (var lexicals)
       (push (cons var :lexical) var-info)
       (push (cons var nil) var-storage))

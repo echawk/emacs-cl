@@ -148,6 +148,9 @@
       (gethash object *deftype-expanders*)
       (classp object)))
 
+(defvar *notinline-functions* nil
+  "Names of functions proclaimed NOTINLINE.")
+
 (defun PROCLAIM (declaration)
   (unless (and (consp declaration)
 	       (valid-declaration-identifier-p (car declaration)))
@@ -158,8 +161,12 @@
     (SPECIAL
      (dolist (var (rest declaration))
        (pushnew var *specials*)))
-    (INLINE)
-    (NOTINLINE)
+    (INLINE
+     (dolist (name (rest declaration))
+       (setq *notinline-functions* (delete name *notinline-functions*))))
+    (NOTINLINE
+     (dolist (name (rest declaration))
+       (pushnew name *notinline-functions* :test #'equal)))
     (DECLARATION
      (dolist (name (rest declaration))
        (pushnew name *declarations*))))

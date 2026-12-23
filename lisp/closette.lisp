@@ -1321,7 +1321,7 @@
                        (not (and (symbolp name)
                                  (or (macro-function name)
                                      (special-operator-p name))))
-                       (fdefinition name))))
+                       (el:|untraced-fdefinition| name))))
     (cond ((generic-function-p function) function)
           (errorp (error "No generic function named ~S." name))
           (t nil))))
