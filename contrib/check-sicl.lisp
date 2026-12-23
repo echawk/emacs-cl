@@ -4,6 +4,47 @@
         '(("acclimation")
           ("alexandria")
           ("closer-mop")
+          ("clostrophilia-environment"
+           "(let ((environment (clostrophilia-environment:make-environment)))
+              (clostrophilia-environment:load-clostrophilia environment)
+              (equal
+               '((point3 point standard-object t) (7 2 5))
+               ;; Clostrophilia's metaobjects make, finalize and instantiate
+               ;; these classes.
+               (clostrophilia-environment:evaluate
+                '(progn
+                  (setq clostrophilia::*standard-object*
+                        (make-instance 'standard-class
+                         :name 'standard-object
+                         :direct-superclasses
+                         (list (make-instance 'built-in-class
+                                :name 't :direct-superclasses '()))))
+                  (let* ((point
+                           (make-instance 'standard-class
+                            :name 'point
+                            :direct-slots
+                            (list '(:name x :initargs (:x))
+                                  (list :name 'y :initform 2
+                                        :initfunction (lambda () 2)))))
+                         (point3
+                           (make-instance 'standard-class
+                            :name 'point3
+                            :direct-superclasses (list point)
+                            :direct-default-initargs
+                            (list (list :x 7 (lambda () 7)))
+                            :direct-slots '((:name z :initargs (:z))))))
+                    (multiple-value-bind (instance initargs)
+                        (clostrophilia:allocate-instance-using-class
+                         point3 :z 5)
+                      (apply #'clostrophilia::shared-initialize-aux
+                             instance point3 t initargs)
+                      (list (mapcar #'clostrophilia:class-name
+                                    (clostrophilia:class-precedence-list point3))
+                            (mapcar (lambda (name)
+                                      (clostrophilia::slot-value-using-only-class
+                                       point3 instance name))
+                                    '(x y z))))))
+                environment)))")
           ("clostrophilia-package"
            "(member :clostrophilia-method-combination-expander *features*)")
           ("concrete-syntax-tree"
@@ -13,6 +54,19 @@
            "(and (equal '(hello 42) (eclector.reader:read-from-string \"(hello #x2a)\"))
                  (let ((value (eclector.reader:read-from-string \"#1=(hello . #1#)\")))
                    (eq value (cdr value))))")
+          ("extrinsicl/maclina"
+           "(let* ((environment (clostrophilia-environment:make-environment)))
+              (clostrophilia-environment:evaluate
+               '(defun factorial (n)
+                 (if (zerop n) 1 (* n (factorial (1- n)))))
+               environment)
+              (and (equal '(120 (0 1 4) \"007 five\")
+                          (clostrophilia-environment:evaluate
+                           '(list (eval '(factorial 5))
+                             (loop for i below 3 collect (* i i))
+                             (format nil \"~3,'0d ~r\" 7 5))
+                           environment))
+                   (not (fboundp 'factorial))))")
           ("khazern")
           ("khazern-extrinsic"
            "(equal '(0 1 4) (khazern-extrinsic:loop for i below 3 collect (* i i)))")

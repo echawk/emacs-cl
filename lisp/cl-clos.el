@@ -54,7 +54,15 @@
 	(DEFMETHOD MAKE-LOAD-FORM ((OBJECT T) &OPTIONAL ENV)
 	  (built-in-make-load-form OBJECT ENV))
 	(DEFMETHOD MAKE-LOAD-FORM ((OBJECT STANDARD-OBJECT) &OPTIONAL ENV)
-	  (ERROR 'ERROR))))
+	  (ERROR (QUOTE ERROR)))
+	(DEFMETHOD MAKE-LOAD-FORM ((OBJECT CLASS) &OPTIONAL ENV)
+	  (class-load-form OBJECT))))
+
+(defun class-load-form (class)
+  (let ((name (CLASS-NAME class)))
+    (unless (and name (eq (FIND-CLASS name nil) class))
+      (ERROR "~S has no proper name." class))
+    `(FIND-CLASS (QUOTE ,name))))
 
 ;;;; Conditions.  The built-in conditions are structures (see
 ;;;; cl-conditions.el), while DEFINE-CONDITION in Common Lisp code makes
@@ -139,6 +147,40 @@
 	    (APPLY (FUNCTION FORMAT) STREAM
 		   (SIMPLE-CONDITION-FORMAT-CONTROL CONDITION)
 		   (SIMPLE-CONDITION-FORMAT-ARGUMENTS CONDITION)))))
+
+;;; The reports of the conditions that the runtime signals.  Accessors signal
+;;; an error for a slot that wasn't given.
+(defun condition-report (condition)
+  (cl-flet ((get (accessor)
+	      (condition-case nil
+		  (funcall accessor condition)
+		(error "?")))
+	    (is (type)
+	      (TYPEP condition type)))
+    (cond
+      ((is 'UNDEFINED-FUNCTION)
+       (FORMAT nil "The function ~S is undefined." (get 'CELL-ERROR-NAME)))
+      ((is 'UNBOUND-VARIABLE)
+       (FORMAT nil "The variable ~S is unbound." (get 'CELL-ERROR-NAME)))
+      ((is 'UNBOUND-SLOT)
+       (FORMAT nil "The slot ~S of ~S is unbound." (get 'CELL-ERROR-NAME)
+	       (get 'UNBOUND-SLOT-INSTANCE)))
+      ((is 'TYPE-ERROR)
+       (FORMAT nil "The value ~S is not of type ~S." (get 'TYPE-ERROR-DATUM)
+	       (get 'TYPE-ERROR-EXPECTED-TYPE)))
+      ((is 'DIVISION-BY-ZERO)
+       "Division by zero.")
+      ((is 'END-OF-FILE)
+       (FORMAT nil "~S has no more input." (get 'STREAM-ERROR-STREAM)))
+      ((is 'FILE-ERROR)
+       (FORMAT nil "There is a problem with the file ~S."
+	       (get 'FILE-ERROR-PATHNAME))))))
+
+(EVAL '(DEFMETHOD PRINT-OBJECT ((CONDITION CONDITION) STREAM)
+	(LET ((REPORT (IF *PRINT-ESCAPE* nil (condition-report CONDITION))))
+	  (IF REPORT
+	      (WRITE-STRING REPORT STREAM)
+	      (CALL-NEXT-METHOD)))))
 
 ;;;; Structures.  Mirror each structure type as a class, so methods can be
 ;;;; specialized on it and CLASS-OF works on structure instances.  The

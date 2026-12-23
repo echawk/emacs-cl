@@ -95,23 +95,7 @@ Options are processed left to right:
 ;;; --disable-debugger.
 
 (defun emcl--condition-message (condition)
-  (or (ignore-errors
-	(cond
-	  ((TYPEP condition 'UNDEFINED-FUNCTION)
-	   (FORMAT nil "The function ~S is undefined."
-		   (CELL-ERROR-NAME condition)))
-	  ((TYPEP condition 'UNBOUND-VARIABLE)
-	   (FORMAT nil "The variable ~S is unbound."
-		   (CELL-ERROR-NAME condition)))
-	  ((TYPEP condition 'TYPE-ERROR)
-	   (FORMAT nil "The value ~S is not of type ~S."
-		   (TYPE-ERROR-DATUM condition)
-		   (TYPE-ERROR-EXPECTED-TYPE condition)))))
-      (ignore-errors
-	(apply #'FORMAT nil
-	       (SIMPLE-CONDITION-FORMAT-CONTROL condition)
-	       (SIMPLE-CONDITION-FORMAT-ARGUMENTS condition)))
-      (ignore-errors (PRINC-TO-STRING condition))
+  (or (ignore-errors (PRINC-TO-STRING condition))
       (format "%S" (TYPE-OF condition))))
 
 (defun emcl--report (condition)

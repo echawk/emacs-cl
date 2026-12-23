@@ -178,7 +178,10 @@
                                  (COMPILE nil function)
                                function)))
         (puthash source implementation *macro-functions*)
-        (puthash target implementation *macro-functions*)))
+        (puthash target implementation *macro-functions*)
+        ;; The ASDF system of Common Macros puts more in the package, and
+        ;; expects these names to be those of Common Lisp there.
+        (UNINTERN source "COMMON-MACRO-DEFINITIONS")))
     (pushnew (kw COMMON-MACROS) *FEATURES*))))
 
 ;; The time of the newest input of the libraries loaded at startup.

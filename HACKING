@@ -112,8 +112,23 @@ has changed since:
   added or a class changes.
 
 Structures and the built-in conditions are plain vectors, whose classes
-cl-clos.el makes. Slot definitions are still property lists, so there are no
-classes for them.
+cl-clos.el makes.
+
+Closette has all the operators of the metaobject protocol, exported from the
+package MOP. The functions whose names start with STD- do the work for the
+standard metaclasses, *STANDARD-SLOT-METACLASSES* included, and for
+STANDARD-GENERIC-FUNCTION. The generic functions of the protocol are only
+called for instances of other metaclasses, or of other classes of generic
+functions, so ordinary code doesn't pay for them. In a few places our methods
+differ from the book:
+
+* The method function given to MAKE-INSTANCE takes the arguments and a list of
+  the next methods. FOREIGN-METHOD-FUNCTION fits it to the functions described
+  above, and METHOD-FUNCTION returns one that accepts either convention.
+* COMPUTE-EFFECTIVE-METHOD is called if a class of generic functions has its
+  own method for it. Otherwise the effective method is made without a form.
+* The protocol for dependents comes from Clostrophilia. Closette keeps the
+  dependents and reports the changes; see NOTE-UPDATE.
 
 SUBTYPEP (lisp/cl-subtypep.el) checks if one type without the other is empty.
 It regards the classes that exist as all there will be: two classes are
@@ -185,8 +200,7 @@ integrating them. Keep compatibility changes under `patches/`.
   supplies `RETURN`, `UNLESS`, `WHEN`, `WITH-ACCESSORS`, and `WITH-SLOTS`
   on the standard `CL` symbols at startup. The bootstrap loads and
   compiles these macros directly from `Common-macro-definitions/Low`.
-  The full extrinsic system needs Ecclesia, package-local nicknames,
-  and a client protocol.
+  The full extrinsic system, which Extrinsicl uses, loads through ASDF.
 * Ecclesia provides list, declaration, and lambda-list parsing. Its
   compiled library is usable with Acclimation and is registered as the
   `ecclesia` ASDF system. Common Macros and Clostrophilia's method
@@ -230,17 +244,21 @@ integrating them. Keep compatibility changes under `patches/`.
   hierarchy using the host's class and generic function machinery. Later
   phases supply target class identity, slot storage, funcallable instances,
   and generic function dispatch. [SICL bootstrap specification](https://metamodular.com/SICL/sicl-specification.pdf#page=108)
-  In emacs-cl, Closette can load Clostrophilia's package, metaobject,
-  specializer, and slot-definition classes. Its direct slot-definition
-  readers work on an instance created by Closette. Startup loads
-  Clostrophilia's long-form method-combination expander from its submodule.
-  `CL:DEFINE-METHOD-COMBINATION` uses it to arrange methods for Closette's
-  effective method dispatcher. The upstream class
-  hierarchy starts by defining `COMMON-LISP:T` with the `BUILT-IN-CLASS`
-  metaclass. Closette has that metaclass now, but doesn't let `DEFCLASS`
-  redefine its own built-in classes. A bootstrap needs a target
-  class environment so it can define that hierarchy while the host's
-  classes remain available.
+  Startup loads two parts of Clostrophilia from its submodule. The expander
+  of long-form method combinations arranges methods for Closette's effective
+  method dispatcher, and the protocol for dependents works on Closette's
+  classes and generic functions.
+  The rest starts by defining `COMMON-LISP:T`, so it needs classes apart from
+  Closette's. `contrib/clostrophilia-environment-emcl.lisp`, the ASDF system
+  `clostrophilia-environment`, does what SICL's first phase does. It fills a
+  Clostrum environment with Extrinsicl, and evaluates Clostrophilia's source
+  in it with Maclina. The classes made there are Closette's, but they have
+  Clostrophilia's names, slots and methods, and its code for initializing,
+  finalizing and instantiating classes runs on them. `make check-sicl` makes
+  classes and an instance that way.
+  Next come Clostrophilia's own generic functions
+  (`Generic-function-invocation`), whose accessors would then work on such
+  instances, and after that classes that are instances of themselves.
 
 Native component checks
 -----------------------
@@ -258,13 +276,13 @@ following entry points.
 | --- | --- |
 | Eclector | Compiled and loaded the reader, readtables and parse-result code. The reader handled a radix literal and a cyclic labeled object. |
 | Quaviver | Compiled and loaded the binary64 adapter. Loading math/log-expt.lisp took 70 seconds with the byte compiler, which is why printing does not use it. Finite values, subnormals and signed zero round-tripped. |
-| Clostrophilia | Startup installs its long-form method-combination expander. The full class hierarchy defines its own root class, which needs a class environment apart from Closette's. |
+| Clostrophilia | Startup installs its long-form method-combination expander and its protocol for dependents. In an environment of its own, the full class hierarchy loads, and its code makes, finalizes and instantiates classes. Its generic function dispatch isn't loaded yet. |
 | Ctype | Compiled and loaded the type implementation and extrinsic interface in a native probe with the host character-range scan limited to ASCII. |
 | Incless, Inravina and Invistra | Loaded on first use for pretty printing and FORMAT. The extrinsic systems also compile and load. Upstream's `%FORMAT-FLOAT` handles floats only on the implementations it knows, so contrib/printing-emcl.lisp replaces it. |
 | trivial-gray-streams | Patched upstream's implementation selection and verified all 23 Gray dispatch cases, including a separate read-sequence check. |
 | Buoy | The pinned simulation system loads with Quaviver already available. Exact `ROUND` and ratio comparisons let the square-root initialization complete. Float conversion and a sine identity passed the simulation smoke test. |
-| Maclina | Loaded the pinned base, compiler, and cross-VM source files. Callable class instances retain their slots when their underlying function changes. |
-| Extrinsicl | Loaded the package definition. Installing the extrinsic environment needs additional MOP support: its aliases file refers to operators for dependents, slot definition classes, `COMPUTE-EFFECTIVE-METHOD`, `COMPUTE-DEFAULT-INITARGS` and `VALIDATE-SUPERCLASS`, which Closette lacks. |
+| Maclina | Loaded the compiler, file compiler and both VMs. It evaluates functions, macros and LOOP forms in an Extrinsicl environment, apart from the definitions of the runtime. |
+| Extrinsicl | Fills a Clostrum environment with Common Lisp. As upstream says, HANDLER-BIND and what expands into it are missing there, and a client has to supply methods for DEFCLASS, DEFGENERIC and DEFMETHOD. |
 | Cyclosis | Candidate for the standard stream dictionary and Gray streams. Its extrinsic system depends on Alexandria and Trinsic. |
 | Consecution | Candidate for standard sequence operations. Its extrinsic system depends on fast-generic-functions and that library's metaobject sealing support. |
 

@@ -3238,6 +3238,23 @@ DONE" #t nil :closed))
             (slot-definition-test-x instance))))
   (6 3))
 
+(deftest "a class can be a literal"
+  (list (make-load-form (find-class 'watched))
+        (class-name '#.(find-class 'generic-function))
+        (handler-case (make-load-form (make-instance 'watched))
+          (error (e) (type-of e))))
+  ((find-class 'watched) generic-function error))
+
+(deftest "conditions print as a report"
+  (mapcar #'princ-to-string
+          (list (make-condition 'unbound-variable :name 'x)
+                (make-condition 'undefined-function :name '(setf x))
+                (make-condition 'type-error :datum 1 :expected-type 'list)
+                (make-condition 'simple-error :format-control "~A!"
+                                              :format-arguments '(a))))
+  ("The variable X is unbound." "The function (SETF X) is undefined."
+   "The value 1 is not of type LIST." "A!"))
+
 (format t "~&~@
   All tests completed.~@
   ~@
