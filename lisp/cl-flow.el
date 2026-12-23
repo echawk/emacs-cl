@@ -5,7 +5,25 @@
 
 (IN-PACKAGE "EMACS-CL")
 
-(define-storage-layout interp-fn (lambda-exp env name doc))
+(define-storage-layout interp-fn (lambda-exp env name doc code))
+
+(defvar evaluator-compilation-threshold most-positive-fixnum
+  "How often a function is called, or a loop repeats, before the evaluator
+compiles it.  This changes when the compiler is ready.")
+
+(defun call-interpreted-function (fn args)
+  "Call FN, compiling it if it has been called often.  Its code is a count of
+calls, a compiled function, or nil if it can't be compiled."
+  (let ((code (interp-fn-code fn)))
+    (when (integerp code)
+      (setf (interp-fn-code fn)
+	    (setq code (if (< code evaluator-compilation-threshold)
+			   (1+ code)
+			 (compile-for-evaluator (interp-fn-lambda-exp fn)
+						(interp-fn-env fn))))))
+    (if (or (null code) (integerp code))
+	(eval-lambda-expr (interp-fn-lambda-exp fn) args (interp-fn-env fn))
+      (apply code args))))
 
 (defvar *setf-definitions* (make-hash-table))
 
@@ -26,10 +44,7 @@
     ((COMPILED-FUNCTION-P fn)
      (apply #'apply fn args))
     ((INTERPRETED-FUNCTION-P fn)
-     (eval-lambda-expr (interp-fn-lambda-exp fn)
-		       (append (butlast args)
-			       (car (last args)))
-		       (interp-fn-env fn)))
+     (call-interpreted-function fn (append (butlast args) (car (last args)))))
     ((host-lambda-p fn)
      (apply #'apply fn args))
     (t
@@ -146,9 +161,7 @@
     ((COMPILED-FUNCTION-P fn)
      (apply fn args))
     ((INTERPRETED-FUNCTION-P fn)
-     (eval-lambda-expr (interp-fn-lambda-exp fn)
-		       args
-		       (interp-fn-env fn)))
+     (call-interpreted-function fn args))
     ((host-lambda-p fn)
      (apply fn args))
     (t

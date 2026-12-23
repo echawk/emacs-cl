@@ -2878,6 +2878,60 @@ DONE" #t nil :closed))
   ("EMCLTEST:CODE;SUB;FILE.LISP" "/src/sub/file.lisp" "/other/a.txt" #t nil
    (:relative "A")))
 
+;;; The evaluator compiles functions and loops that run often.
+(deftest "a hot closure shares its variables with interpreted code"
+  (let ((n 0) (fs nil))
+    (dotimes (i 200)
+      (incf n i)
+      (when (= (mod i 90) 0)
+        (let ((j i)) (push (lambda () (incf j) (incf n) j) fs))))
+    (list n (mapcar #'funcall fs) (mapcar #'funcall fs) n))
+  (19900 (181 91 1) (182 92 2) 19906))
+
+(deftest "a hot function keeps its environment and lambda expression"
+  (let* ((k 3) (f (eval '(let ((k 3)) (lambda (y) (setq k (+ k 1)) (list y k)))))
+         (r nil))
+    (dotimes (i 120) (setq r (funcall f i)))
+    (list k r (functionp (compile nil f)) (funcall f 0)))
+  (3 (119 123) #t (0 124)))
+
+(deftest "a hot loop leaves for outer blocks and tags"
+  (list (block nil
+          (let ((i 0))
+            (flet ((esc (x) (when (> x 100) (return x))))
+              (loop (esc (incf i))))))
+        (let ((i 0) (z 0))
+          (tagbody
+           a (incf i)
+             (tagbody
+              b (incf z)
+                (when (< (mod z 7) 5) (go b))
+                (when (< i 100) (go a))))
+          (list i z))
+        (multiple-value-list
+         (let ((i 0))
+           (block nil
+             (tagbody a (incf i)
+                (if (< i 80) (go a) (return (values i 2))))))))
+  (101 (100 349) (80 2)))
+
+(deftest "a hot loop expands local macros and binds specials"
+  (let ((i 0))
+    (declare (special *hot*))
+    (macrolet ((inc (x) `(setq ,x (1+ ,x))))
+      (symbol-macrolet ((ii i))
+        (list (loop (inc ii) (when (> ii 99) (return ii)))
+              (let ((*hot* 5))
+                (declare (special *hot*))
+                (dotimes (i 100) (incf *hot*))
+                *hot*)))))
+  (100 105))
+
+(deftest "a hot loop signals its errors"
+  (handler-case (dotimes (i 100) (when (= i 70) (car i)))
+    (type-error (e) (type-error-datum e)))
+  70)
+
 (format t "~&~@
   All tests completed.~@
   ~@

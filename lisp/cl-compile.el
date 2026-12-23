@@ -63,11 +63,13 @@ literals, a list of the literals in reverse, and their number.")
     ((generic-function-object-p definition)
      (cl:values (or name definition) nil nil))
     (t
-     (when (INTERPRETED-FUNCTION-P definition)
-       (setq definition (FUNCTION-LAMBDA-EXPRESSION definition)))
-     (when (consp definition)
-       (setq definition (call-with-compiler-conditions
-			 (lambda () (compile1 definition)))))
+     (let ((env nil))
+       (when (INTERPRETED-FUNCTION-P definition)
+	 (setq env (evaluator-environment (interp-fn-env definition))
+	       definition (FUNCTION-LAMBDA-EXPRESSION definition)))
+       (when (consp definition)
+	 (setq definition (call-with-compiler-conditions
+			   (lambda () (compile1 definition env))))))
      (when name
        (if (and (symbolp name) (MACRO-FUNCTION name))
 	   (setf (MACRO-FUNCTION name) definition)
@@ -286,7 +288,13 @@ returning from them takes no more than evaluating to the value.")
 	 (*function-id* (list nil)))
      ,@body))
 
-(defun compile1 (form)
+;; A variable or function of the evaluator, in place of a register.
+(define-storage-layout evaluator-binding (cell))
+
+(defun evaluator-binding-p (register)
+  (vectorp register))
+
+(defun compile1 (form &optional env)
   ;; Emacs may merge equal constants or copy them, so the code refers to its
   ;; literals through a variable.
   (let* ((native emacs-cl-native-compiler)
@@ -295,7 +303,7 @@ returning from them takes no more than evaluating to the value.")
 				       (incf *literal-counter*)))
 		     (make-symbol "literals")))
 	 (*compile-memory-literals* (vector variable nil 0))
-         (code (compile2 form))
+         (code (compile2 form nil env))
 	 (literals (vconcat (nreverse (aref *compile-memory-literals* 1))))
          (lexical-binding t))
     (cond
@@ -333,9 +341,9 @@ returning from them takes no more than evaluating to the value.")
           (when (and host-name (eq (symbol-function host-name) function))
             host-name)))))))
 
-(defun compile2 (form &optional values)
+(defun compile2 (form &optional values env)
   (with-fresh-context
-    (compile-form form *global-environment* :values (or values 1))))
+    (compile-form form (or env *global-environment*) :values (or values 1))))
 
 (defconst +toplevel-forms+
   '(PROGN LOCALLY MACROLET SYMBOL-MACROLET EVAL-WHEN))
@@ -451,7 +459,10 @@ Without VALUES, FORMS are the last thing to do in the form being compiled."
     ((:special nil)
      (compile-special-variable var env))
     (:lexical
-     (lexical-value var env))
+     (let ((register (lexical-value var env)))
+       (if (evaluator-binding-p register)
+	   `(cdr ,(compile-literal (evaluator-binding-cell register) env))
+	 register)))
     (:constant
      (let ((value (symbol-value var)))
        (if (or (numberp value) (symbolp value) (CHARACTERP value))
@@ -872,6 +883,8 @@ for VAR, or nil if the binding is dynamic."
 
 (defun prepare-compiler ()
   "Do what has to wait until POPULATE-PACKAGES is done."
+  ;; Compiling a form takes about as long as evaluating it this many times.
+  (setq evaluator-compilation-threshold 50)
   (cl-loop for (name . entry) in *arithmetic-compilers*
 	   do (puthash (FIND-SYMBOL name *cl-package*) entry *form-compilers*))
   (dolist (symbol (package-external-symbols *cl-package*))
@@ -918,7 +931,12 @@ whole form, if compiler macros should see it."
 	  ((null name)
 	   (call-code `(funcall ,(compile-callable fn env)) args))
 	  (localp
-	   `(funcall ,(lexical-function name env) ,@args))
+	   (let ((register (lexical-function name env)))
+	     (if (evaluator-binding-p register)
+		 `(FUNCALL (cdr ,(compile-literal
+				  (evaluator-binding-cell register) env))
+			   ,@args)
+	       `(funcall ,register ,@args))))
 	  ((not (symbolp name))
 	   (call-code `(funcall ,(compile-callable fn env)) args))
 	  ((setq target (emacs-cl-host-call-target name))
@@ -988,7 +1006,10 @@ whole form, if compiler macros should see it."
       (compile-lambda (cadr name) (cddr name) env)
       (cond
 	((nth-value 1 (function-information name env))
-	 (lexical-function name env))
+	 (let ((register (lexical-function name env)))
+	   (if (evaluator-binding-p register)
+	       `(cdr ,(compile-literal (evaluator-binding-cell register) env))
+	     register)))
 	((or (symbolp name) (setf-name-p name))
 	 `(FDEFINITION ,(compile-literal name env)))
 	(t
@@ -1254,7 +1275,10 @@ taken from another function needs a new tag for each activation."
   (let ((info (tagbody-information tag env)))
     (unless info
       (ERROR 'PROGRAM-ERROR))
-    (compile-throw (car info) (go-tag-index tag info))))
+    (compile-throw (car info)
+		   (if (eq (exit-function (car info)) 'evaluator)
+		       (compile-literal tag env)
+		     (go-tag-index tag info)))))
 
 ;;; Tag information is a list of an exit and the go tags.  Each tag starts
 ;;; a segment, whose code evaluates to the index of the next segment to
@@ -1424,7 +1448,11 @@ taken from another function needs a new tag for each activation."
       (let ((type (nth-value 0 (variable-information var env))))
 	(ecase type
 	  (:lexical
-	   `(setq ,(lexical-value var env) ,(compile-form val env)))
+	   (let ((register (lexical-value var env)))
+	     (if (evaluator-binding-p register)
+		 `(setcdr ,(compile-literal (evaluator-binding-cell register) env)
+			  ,(compile-form val env))
+	       `(setq ,register ,(compile-form val env)))))
 	  ((:special nil)
 	   (when (null type)
 	     (WARN "Setting undefined variable ~S." var))
@@ -1600,3 +1628,55 @@ taken from another function needs a new tag for each activation."
 
 (defun first-or-identity (x)
   (if (atom x) x (car x)))
+
+
+;;; Interpreted code that runs often
+
+;;; The evaluator compiles functions and loops once they have run a number
+;;; of times.  Their environment is the evaluator's, in which variables and
+;;; functions are kept in the cells of alists.  The compiled code uses the
+;;; same cells, so it can be mixed with interpreted code.
+
+(defun evaluator-environment (env)
+  "Convert an environment of the evaluator to one for the compiler."
+  (cl-flet ((convert (storage type info)
+	      (let ((names nil)
+		    (result nil))
+		;; Only the innermost binding of each name can be seen.
+		(dolist (cell storage)
+		  (unless (member (car cell) names)
+		    (push (car cell) names)
+		    (push (if (eq (cdr (assoc (car cell) info)) type)
+			      (cons (car cell) (vector 'evaluator-binding cell))
+			    cell)
+			  result)))
+		(nreverse result)))
+	    (exit (tag)
+	      (vector 'exit `',tag 'evaluator t nil nil)))
+    (if (eq env *global-environment*)
+	env
+      (vector 'environment
+	      (aref env 1) (aref env 2)
+	      (convert (aref env 3) :lexical (aref env 1))
+	      (aref env 4) (aref env 5)
+	      (convert (aref env 6) :function (aref env 4))
+	      (mapcar (lambda (block) (cons (car block) (exit (cdr block))))
+		      (aref env 7))
+	      (mapcar (lambda (tagbody) (cons (exit (car tagbody)) (cdr tagbody)))
+		      (aref env 8))))))
+
+(defun compile-for-evaluator (lambda-exp env)
+  "A compiled function for LAMBDA-EXP in ENV, or nil if there's any problem.
+The evaluator will find the problem if it gets there."
+  (let* ((*compile-file-mode* nil)
+	 (emacs-cl-native-compiler nil)
+	 (*compile-warnings* nil)
+	 (*compile-failure* nil)
+	 (fail (lambda (_condition) (throw 'compile-for-evaluator nil)))
+	 (*condition-handler-alist* `((ERROR ,fail) (WARNING ,fail)))
+	 (nvals 1)
+	 (mvals nil))
+    (catch 'compile-for-evaluator
+      (condition-case nil
+	  (compile1 lambda-exp (evaluator-environment env))
+	(error nil)))))

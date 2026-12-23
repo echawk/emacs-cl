@@ -331,7 +331,8 @@
 		   env :tagbody
 		   (cons catch-tag (remove-if-not #'go-tag-p forms))))
 	 (exe forms)
-	 (no-tag 0.0))
+	 (no-tag 0.0)
+	 (jumps 0))
     (while exe
       (let ((form (first exe)))
 	(cond
@@ -341,9 +342,19 @@
 	   (let ((tag (catch catch-tag
 			(eval-with-env form new-env)
 			no-tag)))
-	     (if (eq tag no-tag)
-		 (setq exe (rest exe))
-		 (setq exe (member tag forms)))))
+	     (when (and jumps (not (eq tag no-tag))
+			(> (incf jumps) evaluator-compilation-threshold))
+	       ;; Compile the loop, and enter it at the tag.  An interpreted
+	       ;; closure can still leave it for a tag.
+	       (setq jumps nil)
+	       (let ((code (compile-for-evaluator
+			    `(LAMBDA () (TAGBODY (GO ,tag) ,@forms)) env)))
+		 (when code
+		   (setq exe nil
+			 tag (catch catch-tag (funcall code) no-tag)))))
+	     (setq exe (if (eq tag no-tag)
+			   (rest exe)
+			 (member tag forms)))))
 	  (t
 	   (ERROR "Syntax error: ~S in tagbody is neither a go tag ~
 		   nor a compound expression" form))))))
@@ -488,7 +499,7 @@
   (MULTIPLE-VALUE-BIND (body decls doc) (parse-body (cddr lambda-exp) t)
     (vector 'INTERPRETED-FUNCTION
 	    `(LAMBDA ,(second lambda-exp) (DECLARE ,@decls) ,@body)
-	    env name (or documentation doc))))
+	    env name (or documentation doc) 0)))
 
 (defun INTERPRETED-FUNCTION-P (object)
   (vector-and-typep object 'INTERPRETED-FUNCTION))
