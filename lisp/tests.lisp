@@ -1175,6 +1175,12 @@
       (storage-condition () :exhausted)))
   :exhausted)
 
+(deftest "endless recursion in compiled code is a storage condition"
+  (let ((f (compile nil '(lambda (f x) (list (funcall f f x))))))
+    (handler-case (funcall f f 1)
+      (storage-condition () :exhausted)))
+  :exhausted)
+
 (define-compiler-macro notinline-test (x) `(list :macro ,x))
 (defun notinline-test (x) (list :function x))
 

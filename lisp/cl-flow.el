@@ -435,6 +435,9 @@ KEYS is t if any key is allowed."
 (defun EQL (x y)
   (when (or (eq x y)
             (cond
+	     ;; These are the most common.
+	     ((or (symbolp x) (symbolp y) (consp x) (consp y))
+	      nil)
              ((and (CHARACTERP x) (CHARACTERP y))
               (eq (CHAR-CODE x) (CHAR-CODE y)))
              ((and (floatp x) (floatp y))
@@ -449,12 +452,40 @@ KEYS is t if any key is allowed."
                    (EQL (IMAGPART x) (IMAGPART y))))))
     'T))
 
+(defun host-strings-equal-p (x y)
+  (or (string= x y)
+      ;; The host tells apart strings of bytes and of characters.
+      (and (= (length x) (length y))
+	   (not (eq (multibyte-string-p x) (multibyte-string-p y)))
+	   (let ((i 0)
+		 (n (length x)))
+	     (while (and (< i n) (eq (aref x i) (aref y i)))
+	       (setq i (1+ i)))
+	     (= i n)))))
+
+(defun host-strings-equalp-p (x y)
+  (let ((i 0)
+	(n (length x)))
+    (and (= n (length y))
+	 (progn
+	   (while (and (< i n)
+		       (or (eq (aref x i) (aref y i))
+			   (eq (upcase-code (aref x i))
+			       (upcase-code (aref y i)))))
+	     (setq i (1+ i)))
+	   (= i n)))))
+
 (defun EQUAL (x y)
+  ;; Loop over the cdrs, since long lists would exhaust the stack.
+  (while (and (consp x) (consp y) (not (eq x y)) (EQUAL (car x) (car y)))
+    (setq x (cdr x)
+	  y (cdr y)))
   (or (EQL x y)
       (cond
-	((and (consp x) (consp y))
-	 (and (EQUAL (car x) (car y))
-	      (EQUAL (cdr x) (cdr y))))
+	((or (consp x) (consp y))
+	 nil)
+	((and (stringp x) (stringp y))
+	 (if (host-strings-equal-p x y) T nil))
 	((and (STRINGP x) (STRINGP y))
 	 (and (eq (LENGTH x) (LENGTH y))
 	      (EVERY #'CHAR= x y)))
@@ -495,6 +526,8 @@ KEYS is t if any key is allowed."
      (and (consp y)
 	  (EQUALP (car x) (car y))
 	  (EQUALP (cdr x) (cdr y))))
+    ((and (stringp x) (stringp y))
+     (if (host-strings-equalp-p x y) T nil))
     ((or (clos-instance-p x) (clos-instance-p y))
      nil)
     ((and (VECTORP x) (VECTORP y))

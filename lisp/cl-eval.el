@@ -730,6 +730,8 @@ known as a CL condition."
 ;;; Emacs calls this function where the error happens, so handlers run
 ;;; before the stack is unwound.
 (defun signal-host-error (error data)
+  (when (host-stack-exhausted-p error data)
+    (setq error 'excessive-lisp-nesting))
   (let ((args (host-error-arguments (cons error data)))
 	;; Leave room for the handlers when the stack is exhausted, and
 	;; don't start over if they exhaust it as well.
@@ -744,8 +746,17 @@ known as a CL condition."
       (SIGNAL (condition (car args) (cdr args) 'SIMPLE-ERROR)))
     nil))
 
+(defun host-stack-exhausted-p (error data)
+  "Byte code signals another error than the host's evaluator."
+  (or (eq error 'excessive-lisp-nesting)
+      (and (eq error 'error)
+	   (stringp (car data))
+	   (string-prefix-p "Lisp nesting exceeds" (car data)))))
+
 (defun cl-debugger (error-data)
   "Handle a host error that has unwound the stack to EVAL."
+  (when (host-stack-exhausted-p (car error-data) (cdr error-data))
+    (setq error-data (cons 'excessive-lisp-nesting (cdr error-data))))
   (let ((args (host-error-arguments error-data)))
     (cond
       ((null args)

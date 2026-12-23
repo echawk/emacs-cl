@@ -13,6 +13,13 @@
 (unless use-character-type-p
   (define-storage-layout char (code)))
 
+(defmacro define-character-comparison (name function key)
+  `(defun ,name (char &rest chars)
+     ;; There are usually two characters.
+     (if (and chars (null (cdr chars)))
+	 (if (,function (,key char) (,key (car chars))) 'T nil)
+       (compare-characters #',function #',key char chars))))
+
 (defun compare-characters (function key char chars)
   "Whether FUNCTION holds between the KEYs of all neighbours in CHAR and CHARS."
   (let ((code (funcall key char))
@@ -35,26 +42,20 @@
 (defun char-upcase-code (char)
   (upcase-code (CHAR-CODE char)))
 
-(defun CHAR= (char &rest chars)
-  (compare-characters #'eq #'CHAR-CODE char chars))
+(define-character-comparison CHAR= eq CHAR-CODE)
 
 (defun CHAR/= (char &rest chars)
   (different-characters-p #'CHAR-CODE char chars))
 
-(defun CHAR< (char &rest chars)
-  (compare-characters #'< #'CHAR-CODE char chars))
+(define-character-comparison CHAR< < CHAR-CODE)
 
-(defun CHAR> (char &rest chars)
-  (compare-characters #'> #'CHAR-CODE char chars))
+(define-character-comparison CHAR> > CHAR-CODE)
 
-(defun CHAR<= (char &rest chars)
-  (compare-characters #'<= #'CHAR-CODE char chars))
+(define-character-comparison CHAR<= <= CHAR-CODE)
 
-(defun CHAR>= (char &rest chars)
-  (compare-characters #'>= #'CHAR-CODE char chars))
+(define-character-comparison CHAR>= >= CHAR-CODE)
 
-(defun CHAR-EQUAL (char &rest chars)
-  (compare-characters #'eq #'char-upcase-code char chars))
+(define-character-comparison CHAR-EQUAL eq char-upcase-code)
 
 (defun CHAR-NOT-EQUAL (char &rest chars)
   (different-characters-p #'char-upcase-code char chars))

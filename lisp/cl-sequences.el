@@ -305,8 +305,15 @@ the function NEXT."
   sequence)
 
 (cl:defun FILL (seq obj &KEY (START 0) END)
-  (set-elements seq START (check-bounds START END (LENGTH seq))
-		(lambda () obj)))
+  (let ((end (check-bounds START END (LENGTH seq)))
+	(i START))
+    (cond
+      ((vector-and-typep seq 'SIMPLE-VECTOR)
+       (while (< i end)
+	 (aset seq (setq i (1+ i)) obj))
+       seq)
+      (t
+       (set-elements seq START end (lambda () obj))))))
 
 (cl:defun MAKE-SEQUENCE (type size &KEY (INITIAL-ELEMENT nil element-p))
   (unless (and (integerp size) (<= 0 size))
@@ -403,8 +410,20 @@ the function NEXT."
 	 (step (if FROM-END
 		   (lambda (x) (setq result (funcall fn x result)))
 		   (lambda (x) (setq result (funcall fn result x))))))
-    (if (and (eq START end) (not initial-value-p))
-	(setq result (funcall fn))
+    (cond
+      ((and (eq START end) (not initial-value-p))
+	(setq result (funcall fn)))
+      ((and (null key) (null FROM-END)
+	    (or (consp seq) (vector-and-typep seq 'SIMPLE-VECTOR)))
+       (let ((tail (sequence-to-list seq START END))
+	     (n (- end START)))
+	 (unless initial-value-p
+	   (setq result (pop tail)
+		 n (1- n)))
+	 (while (> n 0)
+	   (setq result (funcall fn result (pop tail))
+		 n (1- n)))))
+      (t
 	(scan-sequence (lambda (x i)
 			 (when key
 			   (setq x (funcall key x)))
@@ -413,7 +432,7 @@ the function NEXT."
 			     (setq result x
 				   initial-value-p t))
 			 nil)
-		       seq START end FROM-END))
+		       seq START end FROM-END)))
     (setq nvals 1 mvals nil)
     result))
 
@@ -545,8 +564,20 @@ element of another."
     (setq nvals 1 mvals nil)
     n))
 
+(defun search-string (pattern string start end)
+  (let ((i (string-search pattern string start)))
+    (and i (<= (+ i (length pattern)) end) i)))
+
 (cl:defun SEARCH (seq1 seq2 &KEY FROM-END TEST TEST-NOT KEY
 		                 (START1 0) (START2 0) END1 END2)
+  (if (and (stringp seq1) (stringp seq2) (fboundp 'string-search)
+	   (not (or FROM-END TEST TEST-NOT KEY))
+	   ;; The host tells apart strings of bytes and of characters.
+	   (or (eq (multibyte-string-p seq1) (multibyte-string-p seq2))
+	       (string-match-p "\\`[[:ascii:]]*\\'" seq1)))
+      (search-string (substring seq1 START1
+				(check-bounds START1 END1 (length seq1)))
+		     seq2 START2 (check-bounds START2 END2 (length seq2)))
   (let* ((match (element-comparison TEST TEST-NOT KEY))
 	 (pattern (sequence-to-list seq1 START1 END1))
 	 (list (sequence-to-list seq2 START2 END2))
@@ -559,7 +590,7 @@ element of another."
 	(setq result i))
       (setq i (1+ i))
       (pop list))
-    result))
+    result)))
 
 (cl:defun MISMATCH (seq1 seq2 &KEY FROM-END TEST TEST-NOT KEY
 				   (START1 0) (START2 0) END1 END2)
@@ -579,17 +610,25 @@ element of another."
   (setq END1 (check-bounds START1 END1 (LENGTH seq1))
 	END2 (check-bounds START2 END2 (LENGTH seq2)))
   (let ((n (min (- END1 START1) (- END2 START2))))
-    (if (and (stringp seq1) (stringp seq2) (not (eq seq1 seq2)))
+    (cond
+      ((and (not (eq seq1 seq2))
+	    (or (and (stringp seq1) (stringp seq2))
+		(and (vector-and-typep seq1 'SIMPLE-VECTOR)
+		     (vector-and-typep seq2 'SIMPLE-VECTOR)
+		     ;; The first element is a tag.
+		     (setq START1 (1+ START1)
+			   START2 (1+ START2)))))
 	(while (< 0 n)
 	  (aset seq1 START1 (aref seq2 START2))
 	  (setq START1 (1+ START1)
 		START2 (1+ START2)
-		n (1- n)))
+		n (1- n))))
+      (t
 	(let ((list (sequence-to-list seq2 START2 (+ START2 n))))
 	  ;; The regions may overlap.
 	  (when (and (consp seq2) (eq seq1 seq2))
 	    (setq list (copy-sequence list)))
-	  (set-elements seq1 START1 (+ START1 n) (lambda () (pop list))))))
+	  (set-elements seq1 START1 (+ START1 n) (lambda () (pop list)))))))
   seq1)
 
 (defun substitute-elements (new test seq start end count from-end)

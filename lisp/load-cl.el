@@ -89,29 +89,16 @@
 
     "populate"))
 
-(defvar *cl-eval-buffer-files*
-  '("cl-conditions"))
-
 (defun load-cl-file (file directory native-cache)
-  (let ((path (expand-file-name (concat file ".el") directory)))
-    (if (member file *cl-eval-buffer-files*)
-        (let ((load-file-name path)
-              (load-in-progress t))
-          (message "Loading %s (source)..." path)
-          (with-temp-buffer
-            (insert-file-contents path)
-            (condition-case nil
-                (while t
-                  (eval (read (current-buffer))))
-              (end-of-file t))))
-      (let ((native-file (when native-cache
-                           (comp-el-to-eln-filename path native-cache))))
-        (if (and native-file (file-exists-p native-file)
-                 (not (file-newer-than-file-p path native-file)))
-            (load native-file nil nil t)
-          (let ((load-prefer-newer t))
-            (load (file-name-sans-extension path))))
-        (message "Loaded %s..." file)))))
+  (let* ((path (expand-file-name (concat file ".el") directory))
+	 (native-file (when native-cache
+			(comp-el-to-eln-filename path native-cache))))
+    (if (and native-file (file-exists-p native-file)
+	     (not (file-newer-than-file-p path native-file)))
+	(load native-file nil nil t)
+      (let ((load-prefer-newer t))
+	(load (file-name-sans-extension path))))
+    (message "Loaded %s..." file)))
 
 (defun load-closette (dir)
   "Load the Closette reference CLOS/MOP implementation.
@@ -196,8 +183,7 @@ native code."
            (list (expand-file-name ".eln" default-directory))))
       (make-directory (car native-comp-eln-load-path) t)
       (dolist (file *cl-files*)
-        (unless (member file *cl-eval-buffer-files*)
-          (native-compile (expand-file-name (concat file ".el"))))))))
+        (native-compile (expand-file-name (concat file ".el")))))))
 
 (setq *global-environment*
       (vector 'environment

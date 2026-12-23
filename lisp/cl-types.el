@@ -233,10 +233,10 @@ although ERROR's own TYPEP predicate only knows the built-in conditions."
   (if (classp orig-type)
       (let ((name (clos-proper-name orig-type)))
 	(if name (expand-type name env) orig-type))
-      (let* ((type (ensure-list orig-type))
-	     (fn (gethash (first type) *deftype-expanders*)))
+      (let ((fn (gethash (if (consp orig-type) (first orig-type) orig-type)
+			 *deftype-expanders*)))
 	(if fn
-	    (expand-type (FUNCALL fn type env) env)
+	    (expand-type (FUNCALL fn (ensure-list orig-type) env) env)
 	    orig-type))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;

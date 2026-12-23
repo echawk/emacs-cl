@@ -1145,6 +1145,113 @@ whole form, if compiler macros should see it."
 (define-predicate-compiler LISTP listp 1)
 (define-predicate-compiler SYMBOLP symbolp 1)
 
+;;; Type tests
+
+(defun eq-comparable-code-p (code)
+  "Whether CODE is a constant that's EQL only to objects that are EQ to it."
+  (or (null code)
+      (fixnump code)
+      (and (eq (car-safe code) 'quote) (symbolp (second code)))))
+
+(defun type-test-code (type x env)
+  "Host code to test whether the variable X is of TYPE.
+Throw to type-test if it takes a call to TYPEP."
+  (let ((test (and (symbolp type) (assq type *type-tests*))))
+    (cond
+      (test
+       (cl-subst x 'x (second test)))
+      ((and (symbolp type) (memq type '(T nil)))
+       (and type t))
+      ((not (equal type (setq type (cl:values (expand-type type env)))))
+       (type-test-code type x env))
+      ((atom type)
+       (throw 'type-test nil))
+      (t
+       (cl-case (first type)
+	 (OR
+	  (type-tests-code 'or (rest type) x env))
+	 (AND
+	  (type-tests-code 'and (rest type) x env))
+	 (NOT
+	  (list 'not (type-test-code (second type) x env)))
+	 (EQL
+	  (let ((code (compile-literal (second type) env)))
+	    (if (eq-comparable-code-p code)
+		`(eq ,x ,code)
+	      `(EQL ,x ,code))))
+	 (INTEGER
+	  `(and (integerp ,x) ,@(range-tests-code (rest type) x)))
+	 (SINGLE-FLOAT
+	  `(and (floatp ,x) ,@(range-tests-code (rest type) x)))
+	 (t
+	  (throw 'type-test nil)))))))
+
+(defun type-tests-code (operator types x env)
+  (cons operator
+	(if (and (eq operator 'or)
+		 (every (lambda (type)
+			  (and (eq (car-safe type) 'EQL)
+			       (or (symbolp (second type))
+				   (fixnump (second type)))))
+			types))
+	    `((memq ,x ,(compile-literal (mapcar #'second types) env)))
+	  (mapcar (lambda (type) (type-test-code type x env)) types))))
+
+(defun range-tests-code (bounds x)
+  (cl-loop for bound in bounds
+	   for (operator . exclusive) in '((>= . >) (<= . <))
+	   for number = (if (consp bound) (car bound) bound)
+	   unless (or (null number) (eq number star))
+	   collect (if (numberp number)
+		       (list (if (consp bound) exclusive operator) x number)
+		     (throw 'type-test nil))))
+
+(defun deliver-truth (code)
+  "Deliver T or NIL for the host's truth value of CODE."
+  (cond
+    ((eq *form-values* :test)
+     code)
+    (t
+     (deliver-single-value `(if ,code 'T nil)))))
+
+(define-values-compiler TYPEP (&rest args) env
+  (let* ((type (second args))
+	 (register (new-register))
+	 (test (when (and (= (length args) 2)
+			  (eq (car-safe type) 'QUOTE)
+			  (consp (rest type)))
+		 (catch 'type-test
+		   (list (type-test-code (second type) register env))))))
+    (if (null test)
+	(compile-funcall '(FUNCTION TYPEP) args env)
+      (let ((object (compile-form (first args) env)))
+	(deliver-truth
+	 (if (symbolp object)
+	     (cl-subst object register (first test))
+	   `(let ((,register ,object)) ,(first test))))))))
+
+(define-values-compiler EQL (&rest args) env
+  (let ((codes (compile-forms args env)))
+    (cond
+      ((/= (length args) 2)
+       (compile-funcall '(FUNCTION EQL) args env))
+      ((some #'eq-comparable-code-p codes)
+       (deliver-truth `(eq ,@codes)))
+      ((every #'simple-code-p codes)
+       (deliver-truth `(or (eq ,@codes) (EQL ,@codes))))
+      (t
+       (deliver-truth `(EQL ,@codes))))))
+
+(define-values-compiler MEMBER (&rest args) env
+  (let ((list (second args)))
+    (if (and (= (length args) 2)
+	     (eq (car-safe list) 'QUOTE)
+	     (listp (car-safe (cdr list)))
+	     (null (cdr (last (second list))))
+	     (every (lambda (x) (or (symbolp x) (fixnump x))) (second list)))
+	(deliver-single-value `(memq ,@(compile-forms args env)))
+      (compile-funcall '(FUNCTION MEMBER) args env))))
+
 (define-comparison-compiler "=" = binary=)
 (define-comparison-compiler "/=" /= not-equal)
 (define-comparison-compiler "<" < binary<)

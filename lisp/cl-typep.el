@@ -165,9 +165,56 @@
 
 
 
+;;; Host expressions for the most common types.  X is a variable that
+;;; holds the object.  The compiler uses them inline, and TYPEP as functions.
+;;; Only types that no CLOS class can be a subclass of belong here.
+(defvar *type-tests*
+  '((SYMBOL		(symbolp x))
+    (KEYWORD		(KEYWORDP x))
+    (NULL		(null x))
+    (CONS		(consp x))
+    (LIST		(listp x))
+    (ATOM		(atom x))
+    (INTEGER		(integerp x))
+    (FIXNUM		(fixnump x))
+    (BIGNUM		(and (integerp x) (not (fixnump x))))
+    (BIT		(memq x '(0 1)))
+    (UNSIGNED-BYTE	(and (integerp x) (<= 0 x)))
+    (SIGNED-BYTE	(integerp x))
+    (FLOAT		(floatp x))
+    (SHORT-FLOAT	(floatp x))
+    (SINGLE-FLOAT	(floatp x))
+    (DOUBLE-FLOAT	(floatp x))
+    (LONG-FLOAT		(floatp x))
+    (RATIO		(ratiop x))
+    (RATIONAL		(or (integerp x) (ratiop x)))
+    (REAL		(or (numberp x) (ratiop x)))
+    (NUMBER		(or (numberp x) (NUMBERP x)))
+    (COMPLEX		(COMPLEXP x))
+    (CHARACTER		(CHARACTERP x))
+    (BASE-CHAR		(CHARACTERP x))
+    (STRING		(or (stringp x) (STRINGP x)))
+    (SIMPLE-VECTOR	(SIMPLE-VECTOR-P x))
+    (BIT-VECTOR		(BIT-VECTOR-P x))
+    (VECTOR		(VECTORP x))
+    (ARRAY		(ARRAYP x))
+    (SEQUENCE		(or (listp x) (VECTORP x)))
+    (HASH-TABLE		(hash-table-p x))
+    (PACKAGE		(PACKAGEP x))
+    (PATHNAME		(PATHNAMEP x))))
+
+(defvar *type-test-functions*
+  (let ((table (make-hash-table :test 'eq)))
+    (dolist (test *type-tests* table)
+      (puthash (first test) (byte-compile `(lambda (x) ,(second test)))
+	       table))))
+
 ;;; Expanding the type or calling a predicate may leave more values.
 (defun TYPEP (object type &optional env)
-  (cl:values (if (typep-1 object type env) 'T nil)))
+  (let ((test (gethash type *type-test-functions*)))
+    (if test
+	(if (funcall test object) 'T nil)
+      (cl:values (if (typep-1 object type env) 'T nil)))))
 
 (defun typep-1 (object type env)
   (setq type (expand-type type env))
@@ -175,12 +222,12 @@
     ((consp type)
      (let ((fn (gethash (first type) *compound-typespecs*)))
        (if fn
-	   (APPLY fn object env (rest type))
+	   (apply fn object env (rest type))
 	   (error "invalid typespec: %s" type))))
     ((symbolp type)
      (let ((fn (gethash type *atomic-typespecs*)))
        (cond
-	 (fn (or (FUNCALL fn object env)
+	 (fn (or (funcall fn object env)
 		 (clos-instance-of-type-p object type)))
 	 ;; A user-defined (closette DEFCLASS) class name isn't registered
 	 ;; in *atomic-typespecs*; fall back to the real class hierarchy.
