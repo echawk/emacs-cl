@@ -195,6 +195,11 @@
 (defmacro instance-p (x)
   `(el:|clos-raw-instance-p| ,x))
 
+;;; The slots of an object that's known to be an instance, unchecked.
+(defmacro instance-class (instance) `(el:|aref| ,instance 1))
+(defmacro instance-slots (instance) `(el:|aref| ,instance 2))
+(defmacro instance-layout (instance) `(el:|aref| ,instance 3))
+
 ;;; Standard instance allocation
 
 (defparameter secret-unbound-value (list "slot unbound"))
@@ -252,7 +257,7 @@
                     *class-slot-layouts*)))
 
 (defmacro current-layout (instance)
-  `(let ((layout (std-instance-layout ,instance)))
+  `(let ((layout (instance-layout ,instance)))
      (if (car layout)
          layout
          (update-obsolete-instance ,instance))))
@@ -281,7 +286,7 @@
 (defun standard-slots-p (instance)
   "Whether INSTANCE is one whose slots don't need the -using-class functions."
   (and (instance-p instance)
-       (let ((metaclass (std-instance-class (std-instance-class instance))))
+       (let ((metaclass (instance-class (instance-class instance))))
          (or (eq metaclass the-class-standard-class)
              (el:|memq| metaclass *standard-slot-metaclasses*)))))
 
@@ -289,7 +294,7 @@
   (let* ((instance (funcallable-instance-of object))
          (location (el:|gethash| slot-name (cdr (current-layout instance)))))
     (if location
-        (let ((val (slot-contents (std-instance-slots instance) location)))
+        (let ((val (slot-contents (instance-slots instance) location)))
           (if (eq secret-unbound-value val)
               (values (slot-unbound (class-of object) object slot-name))
               val))
@@ -304,7 +309,7 @@
   (let* ((instance (funcallable-instance-of object))
          (location (el:|gethash| slot-name (cdr (current-layout instance)))))
     (if location
-        (setf (slot-contents (std-instance-slots instance) location) new-value)
+        (setf (slot-contents (instance-slots instance) location) new-value)
         (slot-missing (class-of object) object slot-name 'setf new-value)))
   new-value)
 (defun (setf slot-value) (new-value object slot-name)
@@ -319,7 +324,7 @@
          (location (el:|gethash| slot-name (cdr (current-layout instance)))))
     (if location
         (not (eq secret-unbound-value
-                 (slot-contents (std-instance-slots instance) location)))
+                 (slot-contents (instance-slots instance) location)))
         (not (null (slot-missing (class-of object) object slot-name
                                  'slot-boundp))))))
 (defun slot-boundp (object slot-name)
@@ -332,7 +337,7 @@
   (let* ((instance (funcallable-instance-of object))
          (location (el:|gethash| slot-name (cdr (current-layout instance)))))
     (if location
-        (setf (slot-contents (std-instance-slots instance) location)
+        (setf (slot-contents (instance-slots instance) location)
               secret-unbound-value)
         (slot-missing (class-of object) object slot-name 'slot-makunbound)))
   object)
@@ -412,10 +417,15 @@
 ;;; class-of
 
 (defun class-of (x)
-  (let ((instance (funcallable-instance-of x)))
-    (if (instance-p instance)
-        (std-instance-class instance)
-        (built-in-class-of x))))
+  (cond ((instance-p x)
+         (instance-class x))
+        ((or (symbolp x) (el:|numberp| x) (el:|stringp| x))
+         (built-in-class-of x))
+        (t
+         (let ((instance (el:|clos-funcallable-object| x)))
+           (if instance
+               (instance-class instance)
+               (built-in-class-of x))))))
 
 ;; emacs-cl: structure instances (including the built-in conditions) have
 ;; the class emacs-cl mirrors for each structure type; see cl-clos.el.
@@ -1744,18 +1754,50 @@
   (let ((slot-name (slot-definition-name slot)))
     (add-accessor-method
       the-class-standard-reader-method fn-name '(object) (list class) slot
-      #'(lambda (args next-emfun)
-          (declare (ignore next-emfun))
-          (slot-value (car args) slot-name)))))
+      (let ((layout nil) (location nil))
+        #'(lambda (args next-emfun)
+            (declare (ignore next-emfun))
+            (let ((object (car args)))
+              (if (and layout
+                       (instance-p object)
+                       (eq (instance-layout object) layout)
+                       (car layout))
+                  (let ((value (el:|aref| (instance-slots object) location)))
+                    (if (eq value secret-unbound-value)
+                        (slot-value object slot-name)
+                        value))
+                  (let ((index (cached-location object slot-name)))
+                    (when index
+                      (setq location index
+                            layout (instance-layout object)))
+                    (slot-value object slot-name)))))))))
+
+;;; Reader and writer methods remember where they last found the slot.
+(defun cached-location (object slot-name)
+  "The index of a local slot in the current layout of OBJECT, or NIL."
+  (when (standard-slots-p object)
+    (let ((location (el:|gethash| slot-name (cdr (current-layout object)))))
+      (and (integerp location) location))))
 
 (defun add-writer-method (class fn-name slot)
   (let ((slot-name (slot-definition-name slot)))
     (add-accessor-method
       the-class-standard-writer-method fn-name '(new-value object)
       (list (find-class 't) class) slot
-      #'(lambda (args next-emfun)
-          (declare (ignore next-emfun))
-          (setf (slot-value (cadr args) slot-name) (car args))))))
+      (let ((layout nil) (location nil))
+        #'(lambda (args next-emfun)
+            (declare (ignore next-emfun))
+            (let ((object (cadr args)))
+              (if (and layout
+                       (instance-p object)
+                       (eq (instance-layout object) layout)
+                       (car layout))
+                  (el:|aset| (instance-slots object) location (car args))
+                  (let ((index (cached-location object slot-name)))
+                    (when index
+                      (setq location index
+                            layout (instance-layout object)))
+                    (setf (slot-value object slot-name) (car args))))))))))
 
 (defun add-accessor-method
        (method-class fn-name lambda-list specializers slot function)

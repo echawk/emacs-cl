@@ -82,34 +82,45 @@
       ((and (consp fn)
 	    (eq (car fn) 'macro))
        nil)
-      ((and (consp fn) (eq (first fn) 'lambda))
-       (let ((body (car (last fn))))
-         (if (and (consp body) (eq (first body) 'APPLY)
-                  (INTERPRETED-FUNCTION-P (second body)))
-             (second body)
-           fn)))
-      (t fn))))
+      (t
+       (interpreted-function fn)))))
 
 (defsetf SYMBOL-FUNCTION set-symbol-function)
 
 (DEFSETF SYMBOL-FUNCTION set-symbol-function)
 
+(defvar *interpreted-functions* (make-hash-table :test 'eq :weakness 'key)
+  "Maps host functions to the interpreted functions that they call.")
+
+(defun interpreted-function (fn)
+  "The function that the host function FN stands for."
+  (gethash fn *interpreted-functions* fn))
+
 (defun el-function (fn)
+  "A function that the host can call like FN."
   (if (INTERPRETED-FUNCTION-P fn)
       (MULTIPLE-VALUE-BIND (body declarations)
           (parse-body (cddr (interp-fn-lambda-exp fn)))
         (let* ((doc (interp-fn-doc fn))
                (command (or (assq 'INTERACTIVE declarations)
                             (and (memq 'INTERACTIVE declarations) '(INTERACTIVE))))
-               (spec (second command)))
-          `(lambda (&rest args)
-             ,@(when doc (list doc))
-             ,@(when command
-                 (list (cond ((null (cdr command)) '(interactive))
-                             ((stringp spec) `(interactive ,spec))
-                             (t `(interactive
-                                  (eval-with-env ',spec ,(interp-fn-env fn)))))))
-             (APPLY ,fn args))))
+	       (caller (apply-partially #'apply-interpreted-function fn))
+	       (function
+		(if (or doc command)
+		    (apply #'make-byte-code
+			   (aref caller 0) (aref caller 1)
+			   (aref caller 2) (aref caller 3)
+			   doc
+			   (when command
+			     (list (if (stringp (second command))
+				       (second command)
+				     (when (cdr command)
+				       `(eval-with-env
+					 ',(second command)
+					 ,(interp-fn-env fn)))))))
+		  caller)))
+	  (puthash function fn *interpreted-functions*)
+	  function))
     fn))
 
 (defun set-symbol-function (symbol fn)

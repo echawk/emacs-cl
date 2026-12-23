@@ -25,7 +25,41 @@ calls, a compiled function, or nil if it can't be compiled."
 	(eval-lambda-expr (interp-fn-lambda-exp fn) args (interp-fn-env fn))
       (apply code args))))
 
+(defun apply-interpreted-function (fn &rest args)
+  (setq nvals 1 mvals nil)
+  (call-interpreted-function fn args))
+
 (defvar *setf-definitions* (make-hash-table))
+
+(defvar *setf-function-names* (make-hash-table)
+  "Maps the symbol in a name like (SETF FOO) to an uninterned symbol.
+The host can call the function through that symbol.")
+
+(defun setf-function-name (accessor)
+  (or (gethash accessor *setf-function-names*)
+      (let ((name (make-symbol (concat "(SETF " (symbol-name accessor) ")"))))
+	(put name 'setf-accessor accessor)
+	(puthash accessor name *setf-function-names*)
+	(fset-setf-function-name name (gethash accessor *setf-definitions*))
+	name)))
+
+(defun fset-setf-function-name (name fn)
+  (fset name (if fn
+		 (el-function fn)
+	       ;; There may be a setf expander, now or later.
+	       `(lambda (&rest args)
+		  (APPLY (FDEFINITION '(SETF ,(get name 'setf-accessor)))
+			 args)))))
+
+(defun set-setf-definition (accessor fn)
+  "Make FN the function (SETF ACCESSOR), or undefine it if FN is nil."
+  (if fn
+      (puthash accessor fn *setf-definitions*)
+    (remhash accessor *setf-definitions*))
+  (let ((name (gethash accessor *setf-function-names*)))
+    (when name
+      (fset-setf-function-name name fn)))
+  fn)
 
 (defvar *setf-expanders* (make-hash-table))
 
@@ -79,7 +113,7 @@ calls, a compiled function, or nil if it can't be compiled."
      ;; The host can call any function through its name.
      (fset name (el-function fn)))
     ((setf-name-p name)
-     (puthash (second name) fn *setf-definitions*))
+     (set-setf-definition (second name) fn))
     (t
      (not-function-name-error name)))
   (when (fboundp 'set-function-name)
@@ -97,6 +131,12 @@ calls, a compiled function, or nil if it can't be compiled."
 
 (defun FDEFINITION (name)
   (cond
+    ;; The usual case.
+    ((and (symbolp name)
+	  (byte-code-function-p (symbol-function name))
+	  (null (gethash name *macro-functions*))
+	  (fboundp 'SYMBOL-FUNCTION))
+     (interpreted-function (symbol-function name)))
     ((symbolp name)
      (unless (FBOUNDP name)
        (ERROR 'UNDEFINED-FUNCTION (kw NAME) name))
@@ -126,7 +166,7 @@ calls, a compiled function, or nil if it can't be compiled."
     ((symbolp ,name)
      (fset ,name (el-function ,fn)))
     ((setf-name-p ,name)
-     (puthash (second ,name) ,fn *setf-definitions*))
+     (set-setf-definition (second ,name) ,fn))
     (t
      (not-function-name-error ,name))))
 
@@ -148,7 +188,7 @@ calls, a compiled function, or nil if it can't be compiled."
      (fmakunbound name)
      (remhash name *macro-functions*))
     ((setf-name-p name)
-     (remhash (second name) *setf-definitions*))
+     (set-setf-definition (second name) nil))
     (t
      (not-function-name-error name)))
   name)
@@ -883,7 +923,7 @@ storing form from COUNT store variables and the arguments."
     ((SYMBOLP ,name)
      (SETF (SYMBOL-FUNCTION ,name) ,fn))
     ((setf-name-p ,name)
-     (puthash (SECOND ,name) ,fn *setf-definitions*))
+     (set-setf-definition (SECOND ,name) ,fn))
     (T
      (not-function-name-error ,name))))
 

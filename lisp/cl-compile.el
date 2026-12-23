@@ -599,6 +599,8 @@ leaves all read back as equal objects."
      form)
     ((symbolp form)
      (cond
+       ((get form 'setf-accessor)
+	`(setf-function-name (QUOTE ,(get form 'setf-accessor))))
        ((SYMBOL-PACKAGE form)
 	`(INTERN ,(SYMBOL-NAME form) ,(PACKAGE-NAME (SYMBOL-PACKAGE form))))
        (t
@@ -937,6 +939,10 @@ whole form, if compiler macros should see it."
 				  (evaluator-binding-cell register) env))
 			   ,@args)
 	       `(funcall ,register ,@args))))
+	  ((setf-name-p name)
+	   (call-code `(funcall ,(compile-literal
+				  (setf-function-name (second name)) env))
+		      args))
 	  ((not (symbolp name))
 	   (call-code `(funcall ,(compile-callable fn env)) args))
 	  ((setq target (emacs-cl-host-call-target name))
@@ -960,7 +966,11 @@ whole form, if compiler macros should see it."
     ((or (byte-code-function-p fn) (subrp fn))
      fn)
     ((INTERPRETED-FUNCTION-P fn)
-     (el-function fn))
+     (let ((code (interp-fn-code fn)))
+       (if (functionp code)
+	   code
+	 (lambda (&rest args)
+	   (call-interpreted-function fn args)))))
     ((host-lambda-p fn)
      fn)
     (t
