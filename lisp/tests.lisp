@@ -2938,6 +2938,14 @@ DONE" #t nil :closed))
     (type-error (e) (type-error-datum e)))
   70)
 
+(deftest "Emacs Lisp functions call Common Lisp ones"
+  (let ((table (make-hash-table)) (keys nil) (k 10))
+    (setf (gethash 1 table) 2)
+    (el:|maphash| (lambda (key value) (push (list key value k) keys)) table)
+    (list keys (el:|mapcar| (lambda (x) (+ x k)) '(1 2))
+          (block nil (el:|mapc| (lambda (x) (return x)) '(1 2)))))
+  (((1 2 10)) (11 12) 1))
+
 ;;; Compiled code refers to a (SETF NAME) function through a symbol.
 (deftest "compiled calls see new definitions of a setf function"
   (let ((call (compile nil '(lambda (x) (setf (setf-function-test x) 1)))))

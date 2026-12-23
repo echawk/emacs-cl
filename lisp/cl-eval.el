@@ -627,6 +627,10 @@
   (mapcar (lambda (form) (eval-with-env form env))
 	  forms))
 
+(defvar *host-functions-of-functions*
+  '(apply cl-mapcan funcall mapc mapcan mapcar mapconcat maphash sort)
+  "Emacs Lisp functions that call a function, which must be the host's.")
+
 (defun eval-with-env (form env)
   (unless env
     (setq env *global-environment*))
@@ -654,6 +658,12 @@
 	  (apply fn env (rest form)))
 	 ((setq fn (lexical-or-global-function name env))
 	  (let ((args (eval-forms (rest form) env)))
+	    (when (memq name *host-functions-of-functions*)
+	      (setq args (mapcar (lambda (arg)
+				   (if (INTERPRETED-FUNCTION-P arg)
+				       (callable-function arg)
+				     arg))
+				 args)))
 	    (setq nvals 1 mvals nil)
 	    (prog1 (if (listp fn)
 		       ;; Special hack for interpreted Emacs Lisp function.
