@@ -250,15 +250,26 @@ integrating them. Keep compatibility changes under `patches/`.
   classes and generic functions.
   The rest starts by defining `COMMON-LISP:T`, so it needs classes apart from
   Closette's. `contrib/clostrophilia-environment-emcl.lisp`, the ASDF system
-  `clostrophilia-environment`, does what SICL's first phase does. It fills a
-  Clostrum environment with Extrinsicl, and evaluates Clostrophilia's source
-  in it with Maclina. The classes made there are Closette's, but they have
-  Clostrophilia's names, slots and methods, and its code for initializing,
-  finalizing and instantiating classes runs on them. `make check-sicl` makes
-  classes and an instance that way.
-  Next come Clostrophilia's own generic functions
-  (`Generic-function-invocation`), whose accessors would then work on such
-  instances, and after that classes that are instances of themselves.
+  `clostrophilia-environment`, follows the first phases of SICL's
+  bootstrapping. It evaluates code with Maclina in two Clostrum environments
+  that Extrinsicl fills. `make-clostrophilia` makes the first, which has
+  Clostrophilia's source. The classes, generic functions and methods there
+  are Closette's. `make-clos` makes the second, where `DEFCLASS`,
+  `DEFGENERIC` and `DEFMETHOD` make instances of Clostrophilia's classes. Its
+  code then initializes and finalizes the classes, finds the methods, combines
+  them, and compiles the discriminating functions.
+
+      (clostrophilia-environment:evaluate
+        '(defclass point () ((x :initarg :x :reader point-x)))
+        environment)
+
+  `make check-clostrophilia` runs the ANSI suite's tests of objects in the
+  second environment, in about a minute. 565 of 776 pass. Most of the others
+  need what Clostrophilia doesn't have, like CHANGE-CLASS, updating instances
+  of redefined classes and checks of DEFCLASS forms, or what Extrinsicl
+  doesn't, like DEFSTRUCT. Before Clostrophilia can replace Closette it needs
+  those, callable instances, and classes and generic functions that are
+  instances of themselves. That is what SICL's later phases do.
 
 Native component checks
 -----------------------
@@ -276,13 +287,13 @@ following entry points.
 | --- | --- |
 | Eclector | Compiled and loaded the reader, readtables and parse-result code. The reader handled a radix literal and a cyclic labeled object. |
 | Quaviver | Compiled and loaded the binary64 adapter. Loading math/log-expt.lisp took 70 seconds with the byte compiler, which is why printing does not use it. Finite values, subnormals and signed zero round-tripped. |
-| Clostrophilia | Startup installs its long-form method-combination expander and its protocol for dependents. In an environment of its own, the full class hierarchy loads, and its code makes, finalizes and instantiates classes. Its generic function dispatch isn't loaded yet. |
+| Clostrophilia | Startup installs its long-form method-combination expander and its protocol for dependents. In environments of their own, all its code for classes, slots, methods and generic functions loads and runs. |
 | Ctype | Compiled and loaded the type implementation and extrinsic interface in a native probe with the host character-range scan limited to ASCII. |
 | Incless, Inravina and Invistra | Loaded on first use for pretty printing and FORMAT. The extrinsic systems also compile and load. Upstream's `%FORMAT-FLOAT` handles floats only on the implementations it knows, so contrib/printing-emcl.lisp replaces it. |
 | trivial-gray-streams | Patched upstream's implementation selection and verified all 23 Gray dispatch cases, including a separate read-sequence check. |
 | Buoy | The pinned simulation system loads with Quaviver already available. Exact `ROUND` and ratio comparisons let the square-root initialization complete. Float conversion and a sine identity passed the simulation smoke test. |
 | Maclina | Loaded the compiler, file compiler and both VMs. It evaluates functions, macros and LOOP forms in an Extrinsicl environment, apart from the definitions of the runtime. |
-| Extrinsicl | Fills a Clostrum environment with Common Lisp. As upstream says, HANDLER-BIND and what expands into it are missing there, and a client has to supply methods for DEFCLASS, DEFGENERIC and DEFMETHOD. |
+| Extrinsicl | Fills a Clostrum environment with Common Lisp. As upstream says, HANDLER-BIND, ASSERT and WITH-STANDARD-IO-SYNTAX are missing there, and a client has to supply methods for SETF, DEFCLASS, DEFGENERIC and DEFMETHOD. contrib/clostrophilia-environment-emcl.lisp has them. |
 | Cyclosis | Candidate for the standard stream dictionary and Gray streams. Its extrinsic system depends on Alexandria and Trinsic. |
 | Consecution | Candidate for standard sequence operations. Its extrinsic system depends on fast-generic-functions and that library's metaobject sealing support. |
 

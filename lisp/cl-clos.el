@@ -9,29 +9,6 @@
 
 ;;; Code:
 
-;;;; Callable instances use a host closure for invocation and a Closette
-;;;; object for class identity and slots.
-
-(defun clos-wrap-funcallable-object (instance)
-  (let* ((entry (cons instance nil))
-         (function (lambda (&rest arguments)
-                     (unless (cdr entry)
-                       (ERROR "The funcallable instance has no function installed."))
-                     (APPLY (cdr entry) arguments))))
-    (puthash function entry clos-funcallable-objects)
-    function))
-
-(defun clos-set-funcallable-instance-function (instance function)
-  (let ((entry (gethash instance clos-funcallable-objects)))
-    (unless entry
-      (type-error instance (FIND-SYMBOL "FUNCALLABLE-STANDARD-OBJECT" "MOP")))
-    (unless (TYPEP function 'FUNCTION)
-      (type-error function 'FUNCTION))
-    (setcdr entry function)))
-
-(fset (FIND-SYMBOL "SET-FUNCALLABLE-INSTANCE-FUNCTION" "MOP")
-      #'clos-set-funcallable-instance-function)
-
 ;;;; DOCUMENTATION is extensible for user-defined function classes.
 
 (defalias 'clos-default-documentation (symbol-function 'DOCUMENTATION))

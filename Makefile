@@ -15,12 +15,15 @@ ifneq ($(wildcard asdf/Makefile),)
 libraries: asdf-emcl
 endif
 
-.PHONY: all runtime libraries check clean check-ansi check-sicl asdf-emcl trivial-gray-streams
+.PHONY: all runtime libraries check clean check-ansi check-sicl check-clostrophilia asdf-emcl trivial-gray-streams
 check-ansi:
 	./bin/emcl-ansi $(ANSI_TEST_FILES)
 
 check-sicl:
 	./bin/emcl --non-interactive --load contrib/check-sicl.lisp
+
+check-clostrophilia:
+	./bin/emcl --non-interactive --load contrib/check-clostrophilia.lisp
 
 trivial-gray-streams:
 	@set -e; source=lib/trivial-gray-streams; target=build/trivial-gray-streams; \

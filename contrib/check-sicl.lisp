@@ -5,46 +5,45 @@
           ("alexandria")
           ("closer-mop")
           ("clostrophilia-environment"
-           "(let ((environment (clostrophilia-environment:make-environment)))
-              (clostrophilia-environment:load-clostrophilia environment)
-              (equal
-               '((point3 point standard-object t) (7 2 5))
-               ;; Clostrophilia's metaobjects make, finalize and instantiate
-               ;; these classes.
-               (clostrophilia-environment:evaluate
-                '(progn
-                  (setq clostrophilia::*standard-object*
-                        (make-instance 'standard-class
-                         :name 'standard-object
-                         :direct-superclasses
-                         (list (make-instance 'built-in-class
-                                :name 't :direct-superclasses '()))))
-                  (let* ((point
-                           (make-instance 'standard-class
-                            :name 'point
-                            :direct-slots
-                            (list '(:name x :initargs (:x))
-                                  (list :name 'y :initform 2
-                                        :initfunction (lambda () 2)))))
-                         (point3
-                           (make-instance 'standard-class
-                            :name 'point3
-                            :direct-superclasses (list point)
-                            :direct-default-initargs
-                            (list (list :x 7 (lambda () 7)))
-                            :direct-slots '((:name z :initargs (:z))))))
-                    (multiple-value-bind (instance initargs)
-                        (clostrophilia:allocate-instance-using-class
-                         point3 :z 5)
-                      (apply #'clostrophilia::shared-initialize-aux
-                             instance point3 t initargs)
-                      (list (mapcar #'clostrophilia:class-name
-                                    (clostrophilia:class-precedence-list point3))
-                            (mapcar (lambda (name)
-                                      (clostrophilia::slot-value-using-only-class
-                                       point3 instance name))
-                                    '(x y z))))))
-                environment)))")
+           ;; Classes, generic functions and methods that are instances of
+           ;; Clostrophilia's classes, and run by its code.
+           "(equal
+             '(((:around (:point3 (1 2) 5)) 9 (:three 9) \"ab\" (:integer :number))
+               (t nil) :unbound :none)
+             (clostrophilia-environment:evaluate
+              '(progn
+                (defclass point ()
+                  ((x :initarg :x :accessor point-x)
+                   (y :initform 2 :reader point-y)))
+                (defclass point3 (point)
+                  ((z :initarg :z :reader point-z))
+                  (:default-initargs :x 7))
+                (defgeneric area (object)
+                  (:method ((n integer)) (* n n))
+                  (:method ((p point)) (list (point-x p) (point-y p)))
+                  (:method ((p point3)) (list :point3 (call-next-method) (point-z p)))
+                  (:method :before ((p point)) (setf (point-x p) 1))
+                  (:method :around ((p point3)) (list :around (call-next-method))))
+                (defgeneric add (a b)
+                  (:method ((a string) (b string)) (concatenate 'string a b)))
+                (defgeneric kinds (n) (:method-combination list)
+                  (:method list ((n integer)) :integer)
+                  (:method list ((n number)) :number))
+                (let ((point3 (make-instance 'point3 :z 5)))
+                  (list (list (area point3)
+                              (area 3)
+                              (progn
+                                (defmethod area ((n (eql 3)))
+                                  (list :three (call-next-method)))
+                                (area 3))
+                              (add \"a\" \"b\")
+                              (kinds 3))
+                        (list (typep point3 'point) (typep 3 'point))
+                        (handler-case (point-x (make-instance 'point))
+                          (unbound-slot () :unbound))
+                        (handler-case (add 1 2) (error () :none)))))
+              (clostrophilia-environment:make-clos
+               (clostrophilia-environment:make-clostrophilia))))")
           ("clostrophilia-package"
            "(member :clostrophilia-method-combination-expander *features*)")
           ("concrete-syntax-tree"
@@ -55,7 +54,7 @@
                  (let ((value (eclector.reader:read-from-string \"#1=(hello . #1#)\")))
                    (eq value (cdr value))))")
           ("extrinsicl/maclina"
-           "(let* ((environment (clostrophilia-environment:make-environment)))
+           "(let* ((environment (clostrophilia-environment:make-clostrophilia)))
               (clostrophilia-environment:evaluate
                '(defun factorial (n)
                  (if (zerop n) 1 (* n (factorial (1- n)))))

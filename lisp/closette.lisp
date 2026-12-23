@@ -2152,6 +2152,26 @@
           (std-slot-value gf 'dispatch-state) state)
     gf))
 
+(defun allocate-callable-instance (class)
+  "An instance of CLASS that calls the function it's given."
+  (let* ((entry (cons (allocate-raw-instance class) nil))
+         (callable #'(lambda (&rest args)
+                       (unless (cdr entry)
+                         (error "The funcallable instance has no function installed."))
+                       (apply (cdr entry) args))))
+    (el:|puthash| callable entry el:|clos-funcallable-objects|)
+    callable))
+
+(defun mop:set-funcallable-instance-function (instance function)
+  (let ((entry (values (el:|gethash| instance
+                                     el:|clos-funcallable-objects|))))
+    (unless entry
+      (error 'type-error :datum instance
+                         :expected-type 'mop:funcallable-standard-object))
+    (unless (functionp function)
+      (error 'type-error :datum function :expected-type 'function))
+    (setf (cdr entry) function)))
+
 (defun dispatch-argument-kinds (state)
   (if (eq (dispatch-kinds state) 'unknown)
       (setf (dispatch-kinds state)
@@ -2980,7 +3000,7 @@ Besides the slots, the methods of GENERIC-FUNCTIONS make initargs valid."
                               &rest initargs)
   (if (subclassp class the-class-generic-function)
       (allocate-generic-function class)
-      (el:|clos-wrap-funcallable-object| (allocate-raw-instance class))))
+      (allocate-callable-instance class)))
 (defmethod allocate-instance ((class structure-class) &rest initargs)
   (el:|allocate-structure| (class-name class)))
 
